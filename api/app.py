@@ -76,6 +76,7 @@ app = FastAPI(
     version=VERSION,
     title="SVTAV1 API",
     description="SVTAV1 API Server",
+    root_path="/api",
 )
 
 app.add_middleware(
@@ -89,7 +90,10 @@ app.add_middleware(
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: Exception):
-    lg.error(f"Validation error: {exc}")
+    try:
+        lg.exception(f"Validation Error: {exc}")
+    except Exception:
+        traceback.print_exc()
     return JSONResponse(
         status_code=422,
         content={
@@ -101,8 +105,10 @@ async def validation_exception_handler(request: Request, exc: Exception):
 
 @app.exception_handler(Exception)
 async def all_exception_handler(request: Request, exc: Exception):
-    lg.exception(f"Internal error: {exc}")
-    traceback.print_exc()
+    try:
+        lg.exception(exc)
+    except Exception:
+        traceback.print_exc()
     return JSONResponse(
         status_code=500,
         content={

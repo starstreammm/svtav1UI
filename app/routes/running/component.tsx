@@ -1,10 +1,10 @@
+import Dialog from "~/components/action_dialog";
 import {
     Box,
     Button,
     TextField,
     Typography,
     LinearProgress,
-    Dialog,
     DialogTitle,
     DialogContent,
     DialogActions,
@@ -305,7 +305,7 @@ function CancelPopout({ onClose }: { onClose: () => void }) {
                 <Button
                     color="error"
                     variant="contained"
-                    onClick={cancel}
+                    data-dialog-confirm onClick={cancel}
                 >
                     Yes
                 </Button>

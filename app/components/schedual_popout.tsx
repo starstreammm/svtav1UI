@@ -1,3 +1,4 @@
+import Dialog from "~/components/action_dialog";
 import {
     Box,
     Button,
@@ -7,7 +8,6 @@ import {
     Tooltip,
     TextField,
     Badge,
-    Dialog,
     DialogActions,
     DialogContent,
     DialogTitle,
@@ -152,15 +152,7 @@ export default function SchedualPopout({ onClose }: { onClose: () => void }) {
 
 
     return (
-        <Dialog open onClose={onClose} fullWidth onKeyDown={(e) => {
-            if (e.key === "Escape") {
-                onClose();
-            }
-            if (e.key == "Enter") {
-                updateSchedual();
-                onClose();
-            }
-        }}>
+        <Dialog open onClose={onClose} fullWidth>
             <DialogTitle>
                 <Box sx={{
                     display: "flex",
@@ -374,7 +366,7 @@ export default function SchedualPopout({ onClose }: { onClose: () => void }) {
                     <Button variant="outlined" onClick={onClose}>
                         Cancel
                     </Button>
-                    <Button variant="contained" onClick={() => {
+                    <Button variant="contained" data-dialog-confirm onClick={() => {
                         updateSchedual();
                         onClose();
                     }}>

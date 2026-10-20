@@ -3,7 +3,7 @@ import { Language, Rotate, type LanguageKey } from "~/models/const";
 
 
 export function RotateSelector({ value, onChange, small }: {
-    value?: number | null;
+    value?: number | null | "";
     onChange: (value: number | null) => void;
     small?: boolean;
 }) {
@@ -17,6 +17,7 @@ export function RotateSelector({ value, onChange, small }: {
             displayEmpty
             size={small ? "small" : "medium"}
         >
+            {value === "" && <MenuItem value="" disabled>Mixed</MenuItem>}
             <MenuItem value="null">None</MenuItem>
             {Rotate.map((option, index) => (
                 <MenuItem key={option} value={index}>

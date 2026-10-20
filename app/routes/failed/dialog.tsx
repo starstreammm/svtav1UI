@@ -1,6 +1,6 @@
+import Dialog from "~/components/action_dialog";
 import {
     Button,
-    Dialog,
     DialogActions,
     DialogContent,
     DialogTitle,
@@ -23,7 +23,7 @@ export function ClearConfirmDialog({ onClose }: { onClose: (cleared: boolean) =>
                     Cancel
                 </Button>
                 <Button
-                    onClick={() => clearFailedList().then(() => onClose(true))}
+                    data-dialog-confirm onClick={() => clearFailedList().then(() => onClose(true))}
                     variant='contained'
                     color='error'
                 >

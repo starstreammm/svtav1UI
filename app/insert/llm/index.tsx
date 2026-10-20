@@ -1,5 +1,5 @@
+import Dialog from "~/components/action_dialog";
 import {
-    Dialog,
     DialogTitle,
     DialogContent,
     DialogActions,
@@ -80,11 +80,7 @@ export default function InsertLLMTaskDialog({
     }
 
     return (
-        <Dialog open fullScreen onKeyDown={(e) => {
-            e.stopPropagation();
-            if (e.key === "Escape") { onCancel(); }
-            if (e.key == "Enter") { onCommit(); }
-        }}>
+        <Dialog open fullScreen onClose={onCancel}>
             <DialogTitle>
                 <Typography variant="h4" sx={{ fontWeight: "bold" }}>
                     Insert LLM Task
@@ -132,7 +128,7 @@ export default function InsertLLMTaskDialog({
                 </Button>
                 <Button
                     variant="contained"
-                    onClick={onCommit}
+                    data-dialog-confirm onClick={onCommit}
                     loading={inserting}
                     loadingPosition="end"
                 >

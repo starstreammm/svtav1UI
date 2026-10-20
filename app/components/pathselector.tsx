@@ -1,3 +1,4 @@
+import Dialog from "~/components/action_dialog";
 import {
     Autocomplete,
     TextField,
@@ -5,7 +6,6 @@ import {
     IconButton,
     Button,
     Box,
-    Dialog,
     DialogTitle,
     DialogContent,
     DialogActions,
@@ -154,17 +154,6 @@ export default function PathSelector({
                 fullWidth
                 open={newFolder !== null}
                 onClose={() => setNewFolder(null)}
-                onKeyDown={(e) => {
-                    if (e.key === "Escape") {
-                        e.stopPropagation();
-                        setNewFolder(null);
-                    }
-                    if (e.key === "Enter") {
-                        e.stopPropagation();
-                        onClose(path + newFolder + "/");
-                        makeDir();
-                    }
-                }}
             >
                 <DialogTitle>
                     <Typography variant="h6" sx={{ fontWeight: "bold" }}>
@@ -186,7 +175,7 @@ export default function PathSelector({
                     </Button>
                     <Button
                         variant="contained"
-                        onClick={() => {
+                        data-dialog-confirm onClick={() => {
                             onClose(path + newFolder + "/");
                             makeDir();
                         }}

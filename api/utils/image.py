@@ -66,7 +66,10 @@ class Image:
 
     async def cancel(self, sig: str):
         self.worker.cancel(sig)
-        await self.worker
+        try:
+            await self.worker
+        except asyncio.CancelledError:
+            pass
 
     async def wait(self):
         await self.worker
@@ -102,22 +105,31 @@ class Image:
 
             # wait for all workers to finish
             for cb in self.callbacks:
-                await cb
+                await asyncio.shield(cb)
 
         except asyncio.CancelledError as e:
+            # Cancel the complete processing chain, including output probes.
+            for cb in self.callbacks:
+                cb.cancel(str(e))
             for worker in self.workers:
-                try:
-                    await worker.cancel(str(e))
-                except asyncio.CancelledError:
-                    pass
-            await asyncio.gather(*self.callbacks, return_exceptions=True)
+                if not worker.worker.done() and not worker.worker.cancelling():
+                    worker.worker.cancel(str(e))
+            await asyncio.gather(
+                *self.callbacks,
+                *(worker.worker for worker in self.workers),
+                return_exceptions=True,
+            )
 
             if not str(e) == "task":
                 completed_files = [f.input.path for f in self.progress.completed]
                 self.task.input = [
                     f for f in self.task.input if f.path not in completed_files
                 ]
-                insert_waiting(self.task)
+                try:
+                    # A disconnected disk must not prevent saving interrupted work.
+                    insert_waiting(self.task, validate_inputs=False)
+                except Exception:
+                    lg.exception("Failed to save interrupted image task")
             raise e
         else:
             if len(self.progress.error) > 0:
@@ -129,17 +141,6 @@ class Image:
     async def _callback(self, task: _ImageWorker, delete_source: bool):
         try:
             await task.wait()
-        except asyncio.CancelledError as e:
-            raise e
-        except Exception as e:
-            lg.error(f"Image transcoding {task.file.path.name}: {e}")
-            self.progress.error.append(
-                ImageErrorItem(
-                    **task.file.model_dump(),
-                    error=str(e),
-                )
-            )
-        else:
             output_info = TaskInfo(task.output)
             await output_info.wait()  # Wait for ffprobe to finish
             self.progress.completed.append(
@@ -156,6 +157,13 @@ class Image:
                         task.file.path.parent.rmdir()
                 except Exception as e:
                     lg.error(f"Failed to delete source file {task.file.path}: {e}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            lg.error(f"Image transcoding {task.file.path.name}: {e}")
+            self.progress.error.append(
+                ImageErrorItem(**task.file.model_dump(), error=str(e))
+            )
         finally:
             self.semaphore.release()
             for i, w in enumerate(self.progress.running):
@@ -189,7 +197,7 @@ class Image:
         ]
 
         if self.task.retry < self.task.settings.retry:
-            insert_waiting(self.task)
+            insert_waiting(self.task, validate_inputs=False)
 
         else:
             db.execute(
@@ -215,20 +223,21 @@ class _ImageWorker:
         overwrite: bool,
         output: Path,
     ):
+        self.output = output / f"{file.output_name}.avif"
+
         self.args = args
         self.file = file
         self.overwrite = overwrite
-        self.output = output / f"{file.output_name}.avif"
         self.worker = asyncio.create_task(self._worker())
-        self.proc: asyncio.subprocess.Process
-        self.psutil_proc: psutil.Process
+        self.proc: asyncio.subprocess.Process | None = None
+        self.psutil_proc: psutil.Process | None = None
         self.timer = Timer()
 
     async def wait(self):
         await self.worker
 
     def resume(self):
-        if self.worker.done():
+        if self.worker.done() or self.psutil_proc is None:
             return
         try:
             self.psutil_proc.resume()
@@ -238,7 +247,7 @@ class _ImageWorker:
             self.timer.resume()
 
     def pause(self):
-        if self.worker.done():
+        if self.worker.done() or self.psutil_proc is None:
             return
         try:
             self.psutil_proc.suspend()
@@ -255,13 +264,15 @@ class _ImageWorker:
 
     async def _worker(self):
         try:
+            if self.output.exists() and not self.overwrite:
+                raise FileExistsError(f"Output file {self.output} already exists.")
             self.proc = await asyncio.create_subprocess_exec(
                 *self._command(),
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE,
             )
             self.psutil_proc = psutil.Process(self.proc.pid)
-            stderr, _ = await self.proc.communicate()
+            _, stderr = await self.proc.communicate()
             stderr = stderr.decode(errors="ignore") if stderr else None
 
             if self.proc.returncode != 0:
@@ -269,6 +280,7 @@ class _ImageWorker:
                     error_message = "Unknown error occurred."
                 else:
                     error_message = f"{self.file.path.name}: {stderr}"
+
                 lg.error(
                     f"Process exited with code {self.proc.returncode}: {error_message}"
                 )
@@ -280,9 +292,17 @@ class _ImageWorker:
                 int(self.timer.total().total_seconds()),
             )
         except asyncio.CancelledError as e:
-            self.proc.kill()
-            await self.proc.wait()
-            self.output.unlink(missing_ok=True)
+            if self.proc is not None:
+                if self.proc.returncode is None:
+                    try:
+                        self.proc.kill()
+                    except ProcessLookupError:
+                        pass
+                await self.proc.communicate()
+                try:
+                    self.output.unlink(missing_ok=True)
+                except OSError as error:
+                    lg.error(f"Failed to remove partial image {self.output}: {error}")
             raise e
 
     def _command(self) -> list[str]:

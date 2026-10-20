@@ -47,6 +47,7 @@ def fetch_ApiWaiting(row) -> ApiWaiting:
             uid=row["uid"],
             sort=row["sort"],
             eta=ImageETAInfo.model_validate_json(row["eta"]),
+            retry=row["retry"],
             error=json.loads(row["error"]),
         )
     else:
@@ -63,8 +64,10 @@ def fetch_ApiWaiting(row) -> ApiWaiting:
 def insert_waiting(
     task: ApiWaiting | VideoTaskInfo | ImageTaskInfo,
     priority: bool = False,
+    *,
+    validate_inputs: bool = True,
 ) -> int:
-    if not all(f.path.is_file() for f in task.input):
+    if validate_inputs and not all(f.path.is_file() for f in task.input):
         raise FileNotFoundError("One or more input files are missing.")
 
     sort = (

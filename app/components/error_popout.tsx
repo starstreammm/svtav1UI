@@ -8,7 +8,8 @@ export let openMsg = true;
 
 export function pushMsg(
     text: string,
-    level: VariantType = "info"
+    level: VariantType = "info",
+    timeout: number = 6000
 ) {
     if (!openMsg) return;
 
@@ -22,7 +23,7 @@ export function pushMsg(
                 <CloseRoundedIcon sx={{ color: "white" }} />
             </IconButton>
         ),
-        autoHideDuration: 6000,
+        autoHideDuration: timeout,
         preventDuplicate: true,
     });
 }

@@ -214,7 +214,7 @@ function StateListItem({ label, icon, head, body, defaultOpen = false, length, o
                     <Table size="small">
                         <TableHead>
                             <TableRow>
-                                <TableCell sx={{ width: "100%" }}>{output ? "Output" : "Input"}</TableCell>
+                                <TableCell sx={{ width: "100%", wordWrap: "anywhere" }}>{output ? "Output" : "Input"}</TableCell>
                                 <TableCell sx={{ whiteSpace: "nowrap" }}>Resolution</TableCell>
                                 <TableCell sx={{ whiteSpace: "nowrap" }}>Size</TableCell>
                                 <TableCell sx={{ whiteSpace: "nowrap" }}>Pixel Format</TableCell>

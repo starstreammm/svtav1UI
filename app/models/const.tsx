@@ -1,4 +1,4 @@
-export const UI_VERSION = "4.1.1";
+export const UI_VERSION = "4.1.2";
 
 
 export const Language = {

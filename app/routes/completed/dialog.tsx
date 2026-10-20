@@ -1,4 +1,5 @@
-import { Alert, AlertTitle, Dialog, Box, Button } from "@mui/material";
+import Dialog from "~/components/action_dialog";
+import { Alert, AlertTitle, Box, Button } from "@mui/material";
 import { clearCompletedList } from "./function";
 
 export default function ClearConfirmDialog({ onClose }: {
@@ -23,7 +24,7 @@ export default function ClearConfirmDialog({ onClose }: {
                         Cancel
                     </Button>
                     <Button
-                        onClick={() => {
+                        data-dialog-confirm onClick={() => {
                             clearCompletedList()
                                 .then(() => onClose(true));
                         }}

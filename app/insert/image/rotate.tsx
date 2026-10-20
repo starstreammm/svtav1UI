@@ -1,7 +1,7 @@
+import Dialog from "~/components/action_dialog";
 import {
     Button,
     Box,
-    Dialog,
     DialogTitle,
     DialogContent,
     DialogActions,
@@ -27,14 +27,26 @@ export default function RotateImageDialog({ onClose, images, setImages }: {
     images: ImageInfo[];
     setImages: Dispatch<SetStateAction<ImageInfo[]>>;
 }) {
-    const [selectAll, setSelectAll] = useState(false);
     const [rotates, setRotates] = useState<[number | null, boolean][]>(images.map(image => [image.rotate, false]));
+    const selectedRotates = rotates.filter(([, checked]) => checked);
+    const hasSelection = selectedRotates.length > 0;
+    const selectAll = hasSelection && selectedRotates.length === rotates.length;
+    const batchRotate = hasSelection && selectedRotates.every(([rotate]) => rotate === selectedRotates[0][0])
+        ? selectedRotates[0][0]
+        : "";
 
 
     return (
         <Dialog open onClose={onClose} fullWidth maxWidth="md">
-            <DialogTitle>
+            <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                 Rotate Images
+                {hasSelection &&
+                    <Button
+                        onClick={() => setRotates(previous => previous.map(([rotate]) => [rotate, false]))}
+                    >
+                        Unselect all
+                    </Button>
+                }
             </DialogTitle>
             <DialogContent sx={{ p: 0 }}>
                 <TableContainer>
@@ -44,19 +56,22 @@ export default function RotateImageDialog({ onClose, images, setImages }: {
                                 <TableCell>
                                     <Checkbox
                                         checked={selectAll}
-                                        onChange={(e) => {
-                                            setSelectAll(e.target.checked);
-                                            setRotates(rotates.map(([rotate, _]) => [rotate, e.target.checked]));
-                                        }}
+                                        indeterminate={hasSelection && !selectAll}
+                                        disabled={rotates.length === 0}
+                                        onChange={(_, checked) => setRotates(previous =>
+                                            previous.map(([rotate]) => [rotate, checked]))}
+                                        slotProps={{ input: { "aria-label": "Select all images to rotate" } }}
                                     />
                                 </TableCell>
                                 <TableCell>Index</TableCell>
                                 <TableCell sx={{ width: "100%" }}>Image</TableCell>
                                 <TableCell>
-                                    {selectAll
+                                    {hasSelection
                                         ? <RotateSelector
+                                            value={batchRotate}
                                             onChange={(value) => {
-                                                setRotates(rotates.map(([_, checked]) => [value, checked]));
+                                                setRotates(previous => previous.map(([rotate, checked]) =>
+                                                    [checked ? value : rotate, checked]));
                                             }}
                                             small
                                         />
@@ -70,15 +85,11 @@ export default function RotateImageDialog({ onClose, images, setImages }: {
                                 <TableRow key={image.path}>
                                     <TableCell>
                                         <Checkbox
-                                            checked={selectAll || rotates[index][1]}
-                                            onChange={(e) => {
-                                                if (!e.target.checked && selectAll)
-                                                    setSelectAll(false);
-
-                                                const newRotates = [...rotates];
-                                                newRotates[index][1] = e.target.checked;
-                                                setRotates(newRotates);
-                                            }}
+                                            checked={rotates[index][1]}
+                                            onChange={(_, checked) => setRotates(previous =>
+                                                previous.map(([rotate, selected], row) =>
+                                                    [rotate, row === index ? checked : selected]))}
+                                            slotProps={{ input: { "aria-label": `Select image ${index + 1}: ${image.path}` } }}
                                         />
                                     </TableCell>
                                     <TableCell>{index + 1}</TableCell>
@@ -89,9 +100,8 @@ export default function RotateImageDialog({ onClose, images, setImages }: {
                                         <RotateSelector
                                             value={rotates[index][0]}
                                             onChange={(value) => {
-                                                const newRotates = [...rotates];
-                                                newRotates[index][0] = value;
-                                                setRotates(newRotates);
+                                                setRotates(previous => previous.map(([rotate, checked], row) =>
+                                                    [row === index ? value : rotate, checked]));
                                             }}
                                             small
                                         />
@@ -114,7 +124,7 @@ export default function RotateImageDialog({ onClose, images, setImages }: {
                     <Button
                         variant="contained"
                         color="primary"
-                        onClick={() => {
+                        data-dialog-confirm onClick={() => {
                             setImages(images.map((image, index) => ({
                                 ...image,
                                 rotate: rotates[index][0],

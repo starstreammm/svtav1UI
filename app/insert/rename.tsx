@@ -1,5 +1,5 @@
+import Dialog from "~/components/action_dialog";
 import {
-    Dialog,
     DialogTitle,
     DialogContent,
     DialogActions,
@@ -63,7 +63,7 @@ export function ResetDefaultNameDialog({ onClose }: { onClose: (reset: boolean) 
                     </Button>
                     <Button
                         variant="outlined"
-                        onClick={() => onClose(true)}
+                        data-dialog-confirm onClick={() => onClose(true)}
                     >
                         Reset
                     </Button>
@@ -80,14 +80,20 @@ export function BatchRenameDialog({ onClose, filesName }: {
     const [type, setType] = useLocalStorage<number>("renameType", 0, "local");
     const toolRef = useRef<(((orgName: string, index: number) => string) | null)[]>([null, null, null, null]);
     const [, refreshPreview] = useState(0);
+    const files = filesName();
+    const [selected, setSelected] = useState(() => files.map(() => true));
+    const selectedCount = selected.filter(Boolean).length;
+
+    // Use the same result for the preview and commit, numbering selected rows only.
+    let renameIndex = 0;
+    const renamed = files.map(([name], index) => selected[index]
+        ? toolRef.current[type]?.(name, renameIndex++) || name
+        : name);
 
     const onRename = () => {
-        for (const [index, [name, setName]] of filesName().entries()) {
-            setName(toolRef.current[type]?.(
-                name,
-                index,
-            ) || name);
-        };
+        files.forEach(([, setName], index) => {
+            if (selected[index]) setName(renamed[index]);
+        });
         onClose();
     };
 
@@ -107,7 +113,7 @@ export function BatchRenameDialog({ onClose, filesName }: {
                         }}
                     >
                         {RenameType.map((t, index) =>
-                            <Tab label={t} value={index} />
+                            <Tab key={t} label={t} value={index} />
                         )}
                     </Tabs>
                 </Box>
@@ -139,14 +145,31 @@ export function BatchRenameDialog({ onClose, filesName }: {
                         }}>
                             <TableHead>
                                 <TableRow>
+                                    <TableCell padding="checkbox">
+                                        <Checkbox
+                                            checked={files.length > 0 && selectedCount === files.length}
+                                            indeterminate={selectedCount > 0 && selectedCount < files.length}
+                                            disabled={files.length === 0}
+                                            onChange={(_, checked) => setSelected(files.map(() => checked))}
+                                            slotProps={{ input: { "aria-label": "Select all files to rename" } }}
+                                        />
+                                    </TableCell>
                                     <TableCell align='center' className="no-wrap">Index</TableCell>
                                     <TableCell className="name">Original</TableCell>
                                     <TableCell className="name">Renamed</TableCell>
                                 </TableRow>
                             </TableHead>
                             <TableBody>
-                                {filesName().map(([name, _], index) =>
+                                {files.map(([name], index) =>
                                     <TableRow key={index}>
+                                        <TableCell padding="checkbox">
+                                            <Checkbox
+                                                checked={selected[index] ?? false}
+                                                onChange={(_, checked) => setSelected(previous =>
+                                                    previous.map((value, row) => row === index ? checked : value))}
+                                                slotProps={{ input: { "aria-label": `Rename file ${index + 1}: ${name}` } }}
+                                            />
+                                        </TableCell>
                                         <TableCell align='center' className="no-wrap">
                                             {index + 1}
                                         </TableCell>
@@ -154,7 +177,7 @@ export function BatchRenameDialog({ onClose, filesName }: {
                                             {name}
                                         </TableCell>
                                         <TableCell className="name">
-                                            {toolRef.current?.[type]?.(name, index) ?? "N/A"}
+                                            {renamed[index]}
                                         </TableCell>
                                     </TableRow>
                                 )}
@@ -166,7 +189,7 @@ export function BatchRenameDialog({ onClose, filesName }: {
             <DialogActions sx={{ p: 0 }}>
                 <Box sx={{ display: "flex", justifyContent: "end", gap: 1.8, p: 1.8 }}>
                     <Button variant="outlined" onClick={onClose}>Cancel</Button>
-                    <Button variant="contained" onClick={onRename}>
+                    <Button variant="contained" data-dialog-confirm onClick={onRename} disabled={selectedCount === 0}>
                         Rename
                     </Button>
                 </Box>

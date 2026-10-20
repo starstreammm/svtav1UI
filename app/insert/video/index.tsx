@@ -1,5 +1,5 @@
+import Dialog from "~/components/action_dialog";
 import {
-    Dialog,
     DialogTitle,
     DialogContent,
     DialogActions,
@@ -82,9 +82,11 @@ export default function VideoInsertTaskDialog({
     useEffect(() => {
         if (config.multi_in_one && files.length > 0) {
             fetchMultiTaskInfo(files.map(f => f.info))
-                .then((res) => setMultiTaskArgs(res));
+                .then((res) => setMultiTaskArgs(res))
+                .catch(() => setConfig({ ...config, multi_in_one: false }));
         }
-    }, [config.multi_in_one]);
+        else setConfig({ ...config, multi_in_one: false });
+    }, [config.multi_in_one, files]);
 
 
     const onCommit = () => {
@@ -155,14 +157,11 @@ export default function VideoInsertTaskDialog({
 
 
     return (
-        <Dialog open fullScreen onKeyDown={(e) => {
-            e.stopPropagation();
-            if (e.key === "Escape")
-                onCancel();
-            if (e.key == "Enter")
-                onCommit();
-        }
-        }>
+        <Dialog open fullScreen onClose={() => {
+            if (inserting) return;
+            abortControllerRef.current?.abort();
+            onCancel();
+        }}>
             <DialogTitle sx={{ fontWeight: "bold", fontSize: "h5.fontSize" }}>
                 Insert Task
             </DialogTitle>
@@ -246,7 +245,7 @@ export default function VideoInsertTaskDialog({
                 </Button>
                 <Button
                     variant="contained"
-                    onClick={onCommit}
+                    data-dialog-confirm onClick={onCommit}
                     loading={inserting}
                     loadingPosition="end"
                 >

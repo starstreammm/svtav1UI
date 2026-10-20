@@ -1,7 +1,7 @@
+import Dialog from "~/components/action_dialog";
 import {
     Box,
     Typography,
-    Dialog,
     DialogTitle,
     DialogContent,
     TextField,
@@ -233,13 +233,14 @@ export function MultiOutput({ files, args, setArgs, settings, ref }: {
     });
 
     useEffect(() => {
+        if (!args || Object.keys(args).length === 0) return;
         getEta({
             input: files.map(f => f.info),
             output: "",
             args: args,
             settings,
         }).then((newEta) => setEta(newEta));
-    }, []);
+    }, [args, settings, files]);
 
     return (
         <Box sx={{ display: "flex", flexDirection: "column", gap: 3 }}>
@@ -419,17 +420,6 @@ function OutputRenameDialog({
             fullWidth
             open
             onClose={() => onClose(null)}
-            onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                    e.stopPropagation();
-                    onClose(null);
-                }
-                if (e.key === "Enter") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onClose(name);
-                }
-            }}
         >
             <DialogTitle>
                 <Typography variant="h6" sx={{ fontWeight: "bold" }}>
@@ -451,7 +441,7 @@ function OutputRenameDialog({
                 </Button>
                 <Button
                     variant="contained"
-                    onClick={() => onClose(name)}
+                    data-dialog-confirm onClick={() => onClose(name)}
                     disabled={name === ""}
                 >
                     Rename
@@ -491,17 +481,6 @@ function OutputEditDialog({ defaultArgs, onClose }: {
             fullWidth
             open
             onClose={() => onClose(null)}
-            onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                    e.stopPropagation();
-                    onClose(null);
-                }
-                if (e.key === "Enter") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onClose(args);
-                }
-            }}
         >
             <DialogTitle>
                 <Typography variant="h6" sx={{ fontWeight: "bold" }}>
@@ -548,7 +527,7 @@ function OutputEditDialog({ defaultArgs, onClose }: {
                 </Button>
                 <Button
                     variant="contained"
-                    onClick={() => onClose(args)}
+                    data-dialog-confirm onClick={() => onClose(args)}
                 >
                     Edit
                 </Button>
