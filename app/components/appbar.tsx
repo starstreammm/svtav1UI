@@ -9,23 +9,22 @@ import {
     Typography,
     Tooltip,
 } from "@mui/material";
-import ContrastRoundedIcon from '@mui/icons-material/ContrastRounded';
-import CableRoundedIcon from '@mui/icons-material/CableRounded';
-import LogoutRoundedIcon from '@mui/icons-material/LogoutRounded';
-import PendingActionsRoundedIcon from '@mui/icons-material/PendingActionsRounded';
-import { useColorScheme } from '@mui/material/styles';
+import ContrastRoundedIcon from "@mui/icons-material/ContrastRounded";
+import CableRoundedIcon from "@mui/icons-material/CableRounded";
+import LogoutRoundedIcon from "@mui/icons-material/LogoutRounded";
+import PendingActionsRoundedIcon from "@mui/icons-material/PendingActionsRounded";
+import { useColorScheme } from "@mui/material/styles";
 
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 
-import { useQuery } from '@tanstack/react-query';
+import { useQuery } from "@tanstack/react-query";
 
 import { api } from "../hooks/api";
 import { setOpenMsg, pushError } from "../components/error_popout";
 import DisconnectBackdrop from "./disconnect_backdrop";
 import useLocalStorage, { getLocalStorage } from "../hooks/storage";
 import SchedualPopout from "./schedual_popout";
-
 
 export default function AppBarComponent() {
     const apiUrl = getLocalStorage("apiUrl", "local");
@@ -34,7 +33,9 @@ export default function AppBarComponent() {
     const theme = useTheme();
     const { setMode } = useColorScheme();
     const preferIsDark = useMediaQuery("(prefers-color-scheme: dark)");
-    const [themeMode, setThemeMode] = useLocalStorage<'light' | 'dark' | 'system'>('theme-mode', 'system', 'local');
+    const [themeMode, setThemeMode] = useLocalStorage<
+        "light" | "dark" | "system"
+    >("theme-mode", "system", "local");
 
     const [planOpen, setPlanOpen] = useState(false);
     const [apiConnect, setApiConnect] = useState<boolean>(false);
@@ -47,17 +48,16 @@ export default function AppBarComponent() {
                 await api.get(`${apiUrl}/health`);
                 setApiConnect(true);
                 setOpenMsg(true);
-
-            }
-            catch {
+            } catch {
                 setApiConnect(false);
                 setOpenMsg(false);
             }
             try {
-                const res = await api.get(`${apiUrl}/task/status`).json<boolean>();
+                const res = await api
+                    .get(`${apiUrl}/task/status`)
+                    .json<boolean>();
                 setStatus(res);
-            }
-            catch (err) {
+            } catch (err) {
                 pushError(err, "Fetch task status");
             }
             return null;
@@ -68,15 +68,13 @@ export default function AppBarComponent() {
     });
 
     const changeThemeMode = () => {
-        let newMode: 'light' | 'dark' | 'system' = themeMode;
-        if (themeMode === 'system') {
-            newMode = preferIsDark ? 'light' : 'dark';
-        }
-        else if (themeMode === 'light') {
-            newMode = preferIsDark ? 'system' : 'dark';
-        }
-        else if (themeMode === 'dark') {
-            newMode = preferIsDark ? 'light' : 'system';
+        let newMode: "light" | "dark" | "system" = themeMode;
+        if (themeMode === "system") {
+            newMode = preferIsDark ? "light" : "dark";
+        } else if (themeMode === "light") {
+            newMode = preferIsDark ? "system" : "dark";
+        } else if (themeMode === "dark") {
+            newMode = preferIsDark ? "light" : "system";
         }
         setMode(newMode);
         setThemeMode(newMode);
@@ -84,17 +82,16 @@ export default function AppBarComponent() {
 
     const changeStatus = () => {
         setStatus(!status);
-        api.post(`${apiUrl}/task/status`, { searchParams: { set: !status } }).json()
+        api.post(`${apiUrl}/task/status`, { searchParams: { set: !status } })
+            .json()
             .catch((error) => {
                 pushError(error, "Set task status");
-            })
+            });
     };
-
 
     useEffect(() => {
         setMode(themeMode);
     }, [themeMode]);
-
 
     return (
         <>
@@ -105,47 +102,70 @@ export default function AppBarComponent() {
                 sx={{
                     height: 68,
                     bgcolor: theme.vars?.palette.secondary.light,
-                    transition: theme.transitions.create(["background-color", "box-shadow", "border-color", "color"])
+                    transition: theme.transitions.create([
+                        "background-color",
+                        "box-shadow",
+                        "border-color",
+                        "color",
+                    ]),
                 }}
             >
-                <Box sx={{
-                    px: 3,
-                    width: "100%",
-                    height: "100%",
-                    display: 'flex',
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                }}>
-                    <Box sx={{
-                        display: 'flex',
-                        gap: 3,
-                    }}>
-                        <Avatar alt="svtav1UI" src="/icon.png" variant="rounded" />
+                <Box
+                    sx={{
+                        px: 3,
+                        width: "100%",
+                        height: "100%",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                    }}
+                >
+                    <Box
+                        sx={{
+                            display: "flex",
+                            gap: 3,
+                        }}
+                    >
+                        <Avatar
+                            alt="svtav1UI"
+                            src="/icon.png"
+                            variant="rounded"
+                        />
                         <Typography variant="h4" sx={{ fontWeight: "bold" }}>
                             SVT-AV1 UI
                         </Typography>
                     </Box>
-                    <Box sx={{
-                        display: 'flex',
-                        gap: 1,
-                    }}>
+                    <Box
+                        sx={{
+                            display: "flex",
+                            gap: 1,
+                        }}
+                    >
                         <IconButton onClick={() => setPlanOpen(true)}>
                             <PendingActionsRoundedIcon />
                         </IconButton>
-                        <Tooltip title={<>
-                            Green: OK
-                            <br />
-                            Orange: Pause when current task finished
-                            <br />
-                            Red: Disconnected
-                        </>}>
+                        <Tooltip
+                            title={
+                                <>
+                                    Green: OK
+                                    <br />
+                                    Orange: Pause when current task finished
+                                    <br />
+                                    Red: Disconnected
+                                </>
+                            }
+                        >
                             <IconButton onClick={changeStatus}>
-                                <Badge variant="dot" color={apiConnect
-                                    ? status
-                                        ? "success"
-                                        : "warning"
-                                    : "error"
-                                }>
+                                <Badge
+                                    variant="dot"
+                                    color={
+                                        apiConnect
+                                            ? status
+                                                ? "success"
+                                                : "warning"
+                                            : "error"
+                                    }
+                                >
                                     <CableRoundedIcon />
                                 </Badge>
                             </IconButton>

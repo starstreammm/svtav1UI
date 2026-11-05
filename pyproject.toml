@@ -1,6 +1,6 @@
 [project]
 name = "svtav1ui"
-version = "4.0.3"
+version = "4.2.0"
 description = "A WebUI for SVT-AV1 through FFmpeg."
 readme = "README.md"
 authors = [
@@ -17,4 +17,15 @@ dependencies = [
     "scikit-learn>=1.7.2",
     "uvicorn>=0.54.0",
     "xgboost>=3.2.0",
+]
+
+[project.optional-dependencies]
+openai = [
+    "openai>=3.46.0",
+]
+mlx = [
+    "mlx-lm ; platform_machine == 'arm64' and sys_platform == 'darwin'",
+]
+llama = [
+    "llama-cpp-python",
 ]

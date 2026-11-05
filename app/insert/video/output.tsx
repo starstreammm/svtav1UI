@@ -186,6 +186,7 @@ export function SingleOutput({ files, setFiles, settings, config, ref }: {
                             key={file.info.path}
                             index={index}
                             file={file}
+                            duration={file.info.duration}
                             setArgs={(action) => {
                                 const newArgs =
                                     typeof action === "function"
@@ -248,6 +249,7 @@ export function MultiOutput({ files, args, setArgs, settings, ref }: {
             <OutputItem
                 index={-1}
                 file={{ info: files[0].info, args: args }}
+                duration={files.reduce((total, file) => total + file.info.duration, 0)}
                 setArgs={setArgs}
                 settings={settings}
                 output={output}
@@ -292,9 +294,10 @@ interface OutputItemRef {
 }
 
 
-function OutputItem({ index, file, setArgs, settings, output, eta, onlySubtitle, ref }: {
+function OutputItem({ index, file, duration, setArgs, settings, output, eta, onlySubtitle, ref }: {
     index: number;
     file: VideoResponse;
+    duration: number;
     setArgs: Dispatch<SetStateAction<VideoTranscodeArgs>>;
     settings: TranscodeSettings;
     output: string;
@@ -366,6 +369,7 @@ function OutputItem({ index, file, setArgs, settings, output, eta, onlySubtitle,
                 {edit &&
                     <OutputEditDialog
                         defaultArgs={file.args}
+                        duration={duration}
                         onClose={(newArgs) => {
                             setEdit(false);
                             if (newArgs !== null)
@@ -386,6 +390,8 @@ function OutputItem({ index, file, setArgs, settings, output, eta, onlySubtitle,
                 ]} />
             }
             <TaskInfoItemBase content={[
+                ["Trim Start", `${file.args.trim_start} sec`],
+                ["Trim End", `${file.args.trim_end} sec`],
                 ["Subtitle", file.args.subtitle ? Language[file.args.subtitle] : "None"],
             ]} />
             {file.args.subtitle &&
@@ -451,29 +457,46 @@ function OutputRenameDialog({
     );
 }
 
-function OutputEditDialog({ defaultArgs, onClose }: {
+function ItemFrame({ title, desc = "", children }: { title: string, desc?: string, children: React.ReactNode }) {
+    return (
+        <Box sx={{
+            display: "flex",
+            alignItems: "center",
+            gap: 3,
+        }}>
+            <Tooltip title={desc}>
+                <Typography variant="body1">
+                    {title}
+                </Typography>
+            </Tooltip>
+            {children}
+        </Box>
+    );
+}
+
+function OutputEditDialog({ defaultArgs, duration, onClose }: {
     defaultArgs: VideoTranscodeArgs;
+    duration: number;
     onClose: (newArgs: VideoTranscodeArgs | null) => void;
 }) {
     const [args, setArgs] = useState<VideoTranscodeArgs>(defaultArgs);
+    const [trimStart, setTrimStart] = useState(String(defaultArgs.trim_start));
+    const [trimEnd, setTrimEnd] = useState(String(defaultArgs.trim_end));
+    const trimStartSeconds = Number(trimStart);
+    const trimEndSeconds = Number(trimEnd);
+    const invalidTrimStart =
+        trimStart.trim() === "" ||
+        !Number.isSafeInteger(trimStartSeconds) ||
+        trimStartSeconds < 0;
+    const invalidTrimEnd =
+        trimEnd.trim() === "" ||
+        !Number.isSafeInteger(trimEndSeconds) ||
+        trimEndSeconds < 0;
+    const invalidDuration =
+        !invalidTrimStart &&
+        !invalidTrimEnd &&
+        trimStartSeconds + trimEndSeconds >= duration;
 
-
-    function ItemFrame({ title, desc = "", children }: { title: string, desc?: string, children: React.ReactNode }) {
-        return (
-            <Box sx={{
-                display: "flex",
-                alignItems: "center",
-                gap: 3,
-            }}>
-                <Tooltip title={desc}>
-                    <Typography variant="body1">
-                        {title}
-                    </Typography>
-                </Tooltip>
-                {children}
-            </Box>
-        );
-    }
 
     return (
 
@@ -499,6 +522,36 @@ function OutputEditDialog({ defaultArgs, onClose }: {
                             value={args.rotate}
                             onChange={(value) => setArgs((prev) => ({ ...prev, rotate: value }))}
                         />
+                    </ItemFrame>
+                    <ItemFrame title="Trim" desc="Seconds to remove from the start and end of the input video.">
+                        <Box sx={{ display: "flex", alignItems: "flex-start", gap: 2, flex: 1, minWidth: 0 }}>
+                            <TextField
+                                label="Start (seconds)"
+                                type="number"
+                                size="small"
+                                fullWidth
+                                value={trimStart}
+                                onChange={(event) => setTrimStart(event.target.value)}
+                                slotProps={{ htmlInput: { min: 0, step: 1 } }}
+                                error={invalidTrimStart || invalidDuration}
+                                helperText={invalidTrimStart ? "Enter a nonnegative whole number." : undefined}
+                            />
+                            <TextField
+                                label="End (seconds)"
+                                type="number"
+                                size="small"
+                                fullWidth
+                                value={trimEnd}
+                                onChange={(event) => setTrimEnd(event.target.value)}
+                                slotProps={{ htmlInput: { min: 0, step: 1 } }}
+                                error={invalidTrimEnd || invalidDuration}
+                                helperText={invalidTrimEnd
+                                    ? "Enter a nonnegative whole number."
+                                    : invalidDuration
+                                        ? "Trimming must leave a positive output duration."
+                                        : undefined}
+                            />
+                        </Box>
                     </ItemFrame>
                     <ItemFrame title="Subtitle" desc="Whether to generate subtitle file.">
                         <OrgLangSelector
@@ -527,7 +580,12 @@ function OutputEditDialog({ defaultArgs, onClose }: {
                 </Button>
                 <Button
                     variant="contained"
-                    data-dialog-confirm onClick={() => onClose(args)}
+                    data-dialog-confirm onClick={() => onClose({
+                        ...args,
+                        trim_start: trimStartSeconds,
+                        trim_end: trimEndSeconds,
+                    })}
+                    disabled={invalidTrimStart || invalidTrimEnd || invalidDuration}
                 >
                     Edit
                 </Button>

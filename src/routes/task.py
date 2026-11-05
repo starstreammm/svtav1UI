@@ -20,7 +20,7 @@ task_router = APIRouter(prefix="/task", tags=["task"])
 async def spawn_task(
     path: Path = Query(
         ..., description="The path of the video or image file to spawn a task for"
-    )
+    ),
 ):
     if not path.is_file():
         raise FileNotFoundError(f"File {path} does not exist.")
@@ -62,7 +62,7 @@ async def spawn_batch_task(
             except asyncio.CancelledError:
                 pass
             raise
-    return info.res
+    return await task
 
 
 @task_router.post("/spwan/multi", response_model=VideoTranscodeArgs)
@@ -98,7 +98,7 @@ async def submit_task(
             update,
         )
     else:
-        lg.info(f"Insert Task: {task.model_dump(mode="json")}")
+        lg.info(f"Insert Task: {task.model_dump(mode='json')}")
         insert_waiting(task, priority=priority)
 
 
@@ -107,7 +107,7 @@ async def submit_llm_task(task: LLMTaskInfo):
     """
     Submit a new LLM task.
     """
-    lg.info(f"Insert LLM Task: {task.model_dump(mode="json")}")
+    lg.info(f"Insert LLM Task: {task.model_dump(mode='json')}")
     LLM.insert(task)
 
 
@@ -162,7 +162,7 @@ async def get_llm_tasks():
 
 @task_router.post("/waiting/llm/delete", response_model=None)
 async def delete_llm_task(
-    uid: int = Query(..., description="The uid of the waiting task to delete")
+    uid: int = Query(..., description="The uid of the waiting task to delete"),
 ):
     db.execute("DELETE FROM llm_waiting WHERE uid=?;", uid)
 
@@ -202,7 +202,7 @@ async def sort_waiting(data: ApiSort):
 
 @task_router.post("/waiting/delete", response_model=None)
 async def delete_waiting(
-    uid: int = Query(..., description="The uid of the waiting task to delete")
+    uid: int = Query(..., description="The uid of the waiting task to delete"),
 ):
     db.execute("DELETE FROM waiting WHERE uid=?;", uid)
 
@@ -252,7 +252,7 @@ async def get_failed():
 
 @task_router.post("/failed/delete", response_model=None)
 async def retry_task(
-    uid: int = Query(..., description="The uid of the failed task to delete")
+    uid: int = Query(..., description="The uid of the failed task to delete"),
 ):
     db.execute("DELETE FROM failed WHERE uid=?;", uid)
 

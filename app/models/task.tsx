@@ -76,6 +76,8 @@ export interface VideoTranscodeArgs {
     video_br: number;
     audio_br: number;
     rotate: number | null;
+    trim_start: number;
+    trim_end: number;
     subtitle: LanguageKey | null;
     tran: LanguageKey | null;
     tran_inmediate: boolean;

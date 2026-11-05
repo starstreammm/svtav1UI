@@ -66,6 +66,7 @@ def insert_waiting(
     priority: bool = False,
     *,
     validate_inputs: bool = True,
+    preserve_uid: bool = True,
 ) -> int:
     if validate_inputs and not all(f.path.is_file() for f in task.input):
         raise FileNotFoundError("One or more input files are missing.")
@@ -83,29 +84,24 @@ def insert_waiting(
         )
     )
 
-    uid = (
-        db.fetchone(
-            f"""
-                    INSERT INTO waiting
-                    ({'uid, ' if hasattr(task, 'uid') else ''}sort, eta, input, output, args, settings, retry, error)
-                    VALUES ({str(getattr(task, 'uid')) + ', ' if hasattr(task, 'uid') else ''}?, ?, ?, ?, ?, ?, ?, ?)
-                    RETURNING uid;
-                """,
-            sort,
-            (
-                task.eta.model_dump_json()
-                if isinstance(task, VideoWaiting | ImageWaiting)
-                else ETA.get_info(task).model_dump_json()
-            ),
-            json.dumps(
-                [f.model_dump(mode="json") for f in task.input],
-                ensure_ascii=False,
-            ),
-            str(task.output.resolve()),
-            task.args.model_dump_json(),
-            task.settings.model_dump_json(),
-            getattr(task, "retry", 0),
-            json.dumps(getattr(task, "error", []), ensure_ascii=False),
-        )
-    )[0]
-    return uid
+    uid = getattr(task, "uid", None) if preserve_uid else None
+    return db.execute(
+        f"""
+        INSERT INTO waiting
+        ({"uid, " if uid is not None else ""}sort, eta, input, output, args, settings, retry, error)
+        VALUES ({"?, " if uid is not None else ""}?, ?, ?, ?, ?, ?, ?, ?);
+        """,
+        *([uid] if uid is not None else []),
+        sort,
+        (
+            task.eta.model_dump_json()
+            if isinstance(task, VideoWaiting | ImageWaiting)
+            else ETA.get_info(task).model_dump_json()
+        ),
+        json.dumps([f.model_dump(mode="json") for f in task.input], ensure_ascii=False),
+        str(task.output.resolve()),
+        task.args.model_dump_json(),
+        task.settings.model_dump_json(),
+        getattr(task, "retry", 0),
+        json.dumps(getattr(task, "error", []), ensure_ascii=False),
+    )

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import shlex
 import psutil
 import asyncio
@@ -16,6 +18,7 @@ from models import (
     ImageCompletedItem,
 )
 from utils import insert_waiting
+from utils.errors import is_missing_file, save_task_error
 from utils.logger import LoggerBase as lg
 from utils.eta import ETA
 from utils.timer import Timer
@@ -43,6 +46,7 @@ class Image:
         self.start_next.set()
         self.workers: list[_ImageWorker] = []
         self.callbacks: list[asyncio.Task] = []
+        self.missing_files: set[Path] = set()
 
     def get_progress(self):
         self.progress.consumed_time = self.timer.total()
@@ -127,6 +131,7 @@ class Image:
                 ]
                 try:
                     # A disconnected disk must not prevent saving interrupted work.
+                    self.task.settings.overwrite = True
                     insert_waiting(self.task, validate_inputs=False)
                 except Exception:
                     lg.exception("Failed to save interrupted image task")
@@ -161,6 +166,12 @@ class Image:
             raise
         except Exception as e:
             lg.error(f"Image transcoding {task.file.path.name}: {e}")
+            if (
+                is_missing_file(e)
+                or not task.file.path.is_file()
+                or not self.task.output.is_dir()
+            ):
+                self.missing_files.add(task.file.path)
             self.progress.error.append(
                 ImageErrorItem(**task.file.model_dump(), error=str(e))
             )
@@ -190,29 +201,23 @@ class Image:
         )
 
     def _onFailed(self):
-        self.task.retry += 1
-        self.task.error += [f"{e.path.name}: {e.error}" for e in self.progress.error]
-        self.task.input = [
-            ImageInfoForTask.model_validate(e.model_dump()) for e in self.progress.error
-        ]
-
-        if self.task.retry < self.task.settings.retry:
-            insert_waiting(self.task, validate_inputs=False)
-
-        else:
-            db.execute(
-                """
-                    INSERT INTO failed 
-                    (input, output, args, settings, error, time) 
-                    VALUES (?, ?, ?, ?, ?, ?);
-                """,
-                json.dumps([f.model_dump(mode="json") for f in self.task.input]),
-                str(self.task.output),
-                self.task.args.model_dump_json(),
-                self.task.settings.model_dump_json(),
-                json.dumps(self.task.error),
-                datetime.now(timezone.utc).isoformat(),
-            )
+        # Keep missing inputs separate so they do not spend other files' retries.
+        for missing in (True, False):
+            errors = [
+                error
+                for error in self.progress.error
+                if (error.path in self.missing_files) == missing
+            ]
+            if not errors:
+                continue
+            task = self.task.model_copy(deep=True)
+            task.input = [
+                ImageInfoForTask.model_validate(e.model_dump()) for e in errors
+            ]
+            task.eta.pixel_count = [file.width * file.height for file in task.input]
+            message = "\n".join(f"{e.path.name}: {e.error}" for e in errors)
+            error = FileNotFoundError(message) if missing else RuntimeError(message)
+            save_task_error(task, error, preserve_uid=missing or not self.missing_files)
 
 
 class _ImageWorker:
@@ -264,6 +269,10 @@ class _ImageWorker:
 
     async def _worker(self):
         try:
+            if not self.file.path.is_file() or not self.output.parent.is_dir():
+                raise FileNotFoundError(
+                    f"Input or output directory missing: {self.file.path}"
+                )
             if self.output.exists() and not self.overwrite:
                 raise FileExistsError(f"Output file {self.output} already exists.")
             self.proc = await asyncio.create_subprocess_exec(

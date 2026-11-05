@@ -1,7 +1,7 @@
 .DS_Store
 .env
-api/data/
 /node_modules/
+/src/data/
 
 # React Router
 /.react-router/

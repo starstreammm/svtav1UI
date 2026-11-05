@@ -21,7 +21,6 @@ OUTPUT_FLAG = "Singal: yyytttqqq."
 
 
 class _openai:
-
     def __init__(self, config: LLMSettings):
         from openai import OpenAI  # type: ignore
 
@@ -49,7 +48,6 @@ class _openai:
 
 
 class _mlx:
-
     def __init__(self, config: LLMSettings):
         from mlx_lm import load  # type: ignore
 
@@ -60,8 +58,8 @@ class _mlx:
         self.client, self.tokenizer, *_ = load(config.llm_key)
 
     def gen(self, prompt: str) -> str:
-        from mlx_lm import generate
-        from mlx_lm.sample_utils import make_sampler
+        from mlx_lm import generate  # type: ignore
+        from mlx_lm.sample_utils import make_sampler  # type: ignore
 
         msg = self.config.prompt + [{"role": "user", "content": prompt}]
         msg_fit = self.tokenizer.apply_chat_template(
@@ -82,7 +80,6 @@ class _mlx:
 
 
 class _llama:
-
     def __init__(self, config: LLMSettings):
         from llama_cpp import Llama  # type: ignore
 
@@ -106,14 +103,13 @@ class _llama:
 
 
 class LLM:
-
     def __init__(self, config: LLMSettings):
         self.config = config
         self.progress: LLMRunning | None = None
         self.task: LLMTaskInfo
         self.timer = Timer()
         self.gen: Callable[[str], str]
-        self.output: TextIOWrapper
+        self.output: TextIOWrapper | None = None
 
         if config.llm_type == "openai-api":
             self.gen = _openai(config).gen
@@ -128,6 +124,8 @@ class LLM:
             raise ValueError(f"Unsupported LLM type: {config.llm_type}")
 
     async def run(self, task: LLMTaskInfo) -> None:
+        self.output = None
+        self.task = task
         try:
             # validate task
             if not task.input.is_file():
@@ -135,7 +133,7 @@ class LLM:
 
             self.timer = Timer()
             self.task = task
-            self.progress = LLMRunning.model_validate(task.model_dump())
+            self.progress = LLMRunning.model_validate({"uid": 0, **task.model_dump()})
             self.output = open(task.output, "w", encoding="utf-8")
 
             # run translation
@@ -173,15 +171,12 @@ class LLM:
                 # translate the last block
                 await asyncio.to_thread(self._tran, chunk, max_index)
 
-        except Exception as e:
-            self.output.close()
-            self.task.output.unlink(missing_ok=True)
-            self._onFailed()
-            raise e
-        else:
             self.output.write("\n")
             self.output.close()
             self._onSuccess()
+        finally:
+            if self.output is not None:
+                self.output.close()
 
     def get_progress(self) -> LLMRunning | None:
         if self.progress is None:
@@ -193,6 +188,7 @@ class LLM:
 
     def _tran(self, content: list[tuple[str, str]], max_index: int) -> None:
         assert self.progress is not None
+        assert self.output is not None
         length = len(content)
 
         # Block translation
@@ -226,7 +222,7 @@ class LLM:
         PROMPT += "The following is the content to be translated:\n"
 
         trans: list[str] = []
-        for _ in range(SettingsManager._general.retry):
+        for _ in range(SettingsManager._general.retry + 1):
             tran = self.gen(PROMPT + prompt)
             trans = tran.splitlines()
 
@@ -264,32 +260,19 @@ class LLM:
             now.isoformat(),
         )
 
-    def _onFailed(self) -> None:
-        assert self.progress is not None
-        db.execute(
-            """
-            INSERT INTO failed 
-            (input, output, args, error, time)
-            VALUES (?, ?, ?, ?, ?);
-            """,
-            str(self.task.input.resolve()),
-            str(self.task.output.resolve()),
-            self.task.args.model_dump_json(),
-            json.dumps(self.progress.log, ensure_ascii=False),
-            datetime.now(timezone.utc).isoformat(),
-        )
-
     @staticmethod
     def insert(task: LLMTaskInfo) -> None:
         lg.debug(f"Inserting LLM task: {task}")
         db.execute(
             """
-            INSERT INTO llm_waiting (input, output, args)
-            VALUES (?, ?, ?);
+            INSERT INTO llm_waiting (input, output, args, retry, error)
+            VALUES (?, ?, ?, ?, ?);
             """,
             str(task.input.resolve()),
             str(task.output.resolve()),
             task.args.model_dump_json(),
+            getattr(task, "retry", 0),
+            json.dumps(getattr(task, "error", []), ensure_ascii=False),
         )
 
     @staticmethod
@@ -312,4 +295,6 @@ class LLM:
             input=row["input"],
             output=row["output"],
             args=LLMTranslateArgs.model_validate_json(row["args"]),
+            retry=row["retry"],
+            error=json.loads(row["error"]),
         )

@@ -22,6 +22,8 @@ TABLES = {
         "input": "TEXT NOT NULL",
         "output": "TEXT NOT NULL",
         "args": "TEXT NOT NULL",
+        "retry": "INTEGER NOT NULL DEFAULT 0",
+        "error": "TEXT NOT NULL DEFAULT '[]'",
     },
     "failed": {
         "uid": "INTEGER PRIMARY KEY AUTOINCREMENT",
@@ -88,6 +90,16 @@ class Database:
                     f"CREATE TABLE {table_name} ({', '.join(f'{name} {col_type}' for name, col_type in columns.items())});"
                 )
 
+        # Preserve retry history when upgrading an existing translation queue.
+        columns = {
+            row["name"] for row in cls.fetchall("PRAGMA table_info(llm_waiting);")
+        }
+        for name in ("retry", "error"):
+            if name not in columns:
+                cls.execute(
+                    f"ALTER TABLE llm_waiting ADD COLUMN {name} {TABLES['llm_waiting'][name]};"
+                )
+
         # Rerank waiting tasks based on sort value
         cls.execute(
             f"""
@@ -122,6 +134,7 @@ class Database:
             raise Exception("Database not initialized")
         cls._cursor.execute(sql, args)
         cls._database.commit()
+        return cls._cursor.lastrowid
 
     @classmethod
     def fetchone(cls, sql: str, *args):

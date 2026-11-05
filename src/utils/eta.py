@@ -52,7 +52,7 @@ class ETA:
                 codec=CODEC_ID.get(task.input[0].codec, -1),
                 pixel_count=task.input[0].width * task.input[0].height,
                 frame_count=int(
-                    task.input[0].frame_rate * sum(f.duration for f in task.input)
+                    task.input[0].frame_rate * task.trimmed_duration
                 ),
                 subtitle=task.args.subtitle is not None,
                 preset=task.settings.preset,

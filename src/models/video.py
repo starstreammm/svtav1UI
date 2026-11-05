@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Optional, Literal
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -64,6 +64,8 @@ class VideoTranscodeArgs(BaseModel):
     video_br: int
     audio_br: int
     rotate: Optional[int] = Field(default=None, ge=0, le=6)
+    trim_start: int = Field(default=0, ge=0, strict=True)
+    trim_end: int = Field(default=0, ge=0, strict=True)
     subtitle: Optional[Language] = None
     tran: Optional[Language] = None
     tran_inmediate: bool = False
@@ -74,6 +76,20 @@ class VideoTaskInfo(BaseModel):
     output: Path
     args: VideoTranscodeArgs
     settings: TranscodeSettings
+
+    @property
+    def trimmed_duration(self) -> float:
+        return (
+            sum(f.duration for f in self.input)
+            - self.args.trim_start
+            - self.args.trim_end
+        )
+
+    @model_validator(mode="after")
+    def validate_trim(self):
+        if (self.args.trim_start or self.args.trim_end) and self.trimmed_duration <= 0:
+            raise ValueError("Trimming must leave a positive output duration.")
+        return self
 
 
 class VideoHistory(VideoETAInfo):

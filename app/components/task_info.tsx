@@ -82,6 +82,8 @@ export function VideoArgsComponent({ size, task }: {
             ["SAR Fix", task.sar_fix === "" ? "N/A" : task.sar_fix],
             ["Zscale", task.zscale],
             ["Rotate", task.rotate ? Rotate[task.rotate] : "N/A"],
+            ["Trim Start", `${task.trim_start} sec`],
+            ["Trim End", `${task.trim_end} sec`],
         ]} />
     );
 }

@@ -6,6 +6,7 @@ from datetime import datetime, timezone, timedelta
 
 from models import *
 from utils.database import Database as db
+from utils.errors import is_missing_file, save_task_error
 from utils.logger import LoggerBase as lg
 from utils.video import Video
 from utils.llm import LLM
@@ -93,13 +94,8 @@ class Queue:
             task = await self._preprocess()
             if task is None:
                 if await SettingsManager.translator_check():
-                    # Process LLM tasks if any
-                    while db.fetchone("SELECT 1 FROM llm_waiting LIMIT 1;"):
-                        self.running = LLM(SettingsManager._translator)
-                        while True:
-                            rtn = await self._llm_task()
-                            if not rtn:
-                                break
+                    while await self._llm_task():
+                        pass
                     self.running = None
 
                 # Continue to next iteration
@@ -114,15 +110,15 @@ class Queue:
 
                 else:
                     self.running = Video.run(task)
-                    await self.running.wait()
+                    if not await self.running.wait():
+                        continue
 
                     # Process LLM
                     if task.args.tran is not None:
                         if (
                             task.args.tran_inmediate
-                            and SettingsManager.translator_check()
+                            and await SettingsManager.translator_check()
                         ):
-                            self.running = LLM(SettingsManager._translator)
                             await self._llm_task(task)
                             self.running = None
                         else:
@@ -136,47 +132,66 @@ class Queue:
 
             except Exception as e:
                 lg.exception(f"Task failed: {e} -> {task.model_dump()}")
+                save_task_error(task, e)
                 continue
 
     async def _preprocess(self):
         try:
             task = await PlanUtils.get_next(self.pause)
         except Exception:
+            lg.exception("Failed to fetch the next task")
             return None
         else:
             return task
 
     async def _llm_task(self, task: LLMTaskInfo | VideoTaskInfo | None = None) -> bool:
-        if isinstance(self.running, LLM):
-            if task is None:
-                row = db.fetchone("SELECT * FROM llm_waiting ORDER BY uid ASC LIMIT 1;")
-                if row is None:
-                    return False
-                task = LLM.fetch_waiting(row)
-                db.execute("DELETE FROM llm_waiting WHERE uid=?;", task.uid)
-
-            elif isinstance(task, VideoTaskInfo):
-                task = LLM.tran_from_videotask(task)
-
-            try:
-                self.llm = await self.running.run(task)
-            except asyncio.CancelledError as e:
-                LLM.insert(task)
-                raise e
-            except Exception as e:
-                lg.exception(f"LLM task failed: {task.output} {e}")
-                db.execute(
-                    "INSERT INTO failed (input, output, args, error, time) VALUES (?, ?, ?, ?, ?);",
-                    str(task.input.resolve()),
-                    str(task.output.resolve()),
-                    task.args.model_dump_json(),
-                    json.dumps([str(e)], ensure_ascii=False),
-                    datetime.now(timezone.utc).isoformat(),
-                )
+        if task is None:
+            # Skip unavailable files without blocking other translation tasks.
+            for row in db.fetchall("SELECT * FROM llm_waiting ORDER BY uid;"):
+                candidate = LLM.fetch_waiting(row)
+                if candidate.input.is_file() and candidate.output.parent.is_dir():
+                    task = candidate
+                    db.execute("DELETE FROM llm_waiting WHERE uid=?;", task.uid)
+                    break
+            else:
                 return False
+        elif isinstance(task, VideoTaskInfo):
+            task = LLM.tran_from_videotask(task)
+
+        task = LLMWaiting.model_validate({"uid": 0, **task.model_dump()})
+        if not task.input.is_file() or not task.output.parent.is_dir():
+            LLM.insert(task)
+            return False
+
+        while True:
+            try:
+                if not isinstance(self.running, LLM):
+                    self.running = LLM(SettingsManager._translator)
+                await self.running.run(task)
+            except asyncio.CancelledError:
+                LLM.insert(task)
+                raise
+            except Exception as error:
+                lg.exception(f"LLM task failed: {task.output} {error}")
+                task.error.append(str(error))
+                if (
+                    is_missing_file(error)
+                    or not task.input.is_file()
+                    or not task.output.parent.is_dir()
+                ):
+                    # LLM outputs are always opened with overwrite enabled.
+                    LLM.insert(task)
+                    return False
+                if task.retry >= SettingsManager._general.retry:
+                    db.execute(
+                        "INSERT INTO failed (input, output, args, error, time) VALUES (?, ?, ?, ?, ?);",
+                        str(task.input.resolve()),
+                        str(task.output.resolve()),
+                        task.args.model_dump_json(),
+                        json.dumps(task.error, ensure_ascii=False),
+                        datetime.now(timezone.utc).isoformat(),
+                    )
+                    return True
+                task.retry += 1
             else:
                 return True
-
-        else:
-            lg.error("LLM is not running. Cannot process LLM task.")
-            return False

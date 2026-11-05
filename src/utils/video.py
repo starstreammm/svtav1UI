@@ -6,7 +6,7 @@ import json
 from datetime import datetime, timezone, timedelta
 
 from models import *
-from utils import insert_waiting
+from utils.errors import save_task_error
 from utils.database import Database as db
 from utils.logger import LoggerBase as lg
 from utils.monitor import Monitor
@@ -57,12 +57,7 @@ class Video:
             self.whisper.pause()
 
     async def cancel(self, sig: str):
-        if self.audio is not None:
-            asyncio.create_task(self.audio.cancel(sig))
-        if self.transcode is not None:
-            asyncio.create_task(self.transcode.cancel(sig))
-        if self.whisper is not None:
-            asyncio.create_task(self.whisper.cancel(sig))
+        self.worker.cancel(sig)
         await self.worker
 
     def get_progress(self):
@@ -83,7 +78,7 @@ class Video:
             return None
 
     async def wait(self):
-        await self.worker
+        return await self.worker
 
     async def _worker(self):
         try:
@@ -111,29 +106,38 @@ class Video:
             if self.whisper is not None:
                 await self.whisper.wait()
 
+            await self._onSuccess()
+
         except asyncio.CancelledError as e:
-            if not str(e) == "task":
-                self._onFailed()
+            await self._stop_workers()
+            if str(e) != "task":
+                save_task_error(self.task)
             raise
 
         except Exception as e:
             lg.error(f"Video task failed: {e}")
-            self._onFailed(str(e))
-            raise
+            await self._stop_workers()
+            save_task_error(self.task, e)
+            return False
 
         else:
-            await self._onSuccess()
+            return True
+
+    async def _stop_workers(self):
+        workers = [self.audio, self.transcode, self.whisper]
+        results = await asyncio.gather(
+            *(
+                worker.cancel("task")
+                for worker in workers
+                if worker is not None and worker.proc.returncode is None
+            ),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, Exception):
+                lg.error(f"Failed to stop video worker: {result}")
 
     async def _onSuccess(self):
-        if self.task.settings.delete_source and self.task.args.video_br > 0:
-            for f in self.task.input:
-                try:
-                    f.path.unlink()
-                    if len(list(f.path.parent.iterdir())) == 0:
-                        f.path.parent.rmdir()
-                except Exception as e:
-                    lg.error(f"Failed to delete {f.path.resolve()}: {e}")
-
         if self.transcode is not None:
             output_info = TaskInfo(self.task.output)
             await output_info.wait()
@@ -169,28 +173,14 @@ class Video:
                 datetime.now(timezone.utc).isoformat(),
             )
 
-    def _onFailed(self, error: str | None = None):
-        if error is not None:
-            self.task.retry += 1
-            self.task.error.append(error)
-
-        if self.task.retry < self.task.settings.retry:
-            insert_waiting(self.task)
-
-        else:
-            db.execute(
-                """
-                    INSERT INTO failed 
-                    (input, output, args, settings, error, time) 
-                    VALUES (?, ?, ?, ?, ?, ?);
-                """,
-                json.dumps([f.model_dump(mode="json") for f in self.task.input]),
-                str(self.task.output),
-                self.task.args.model_dump_json(),
-                self.task.settings.model_dump_json(),
-                json.dumps(self.task.error),
-                datetime.now(timezone.utc).isoformat(),
-            )
+        if self.task.settings.delete_source and self.task.args.video_br > 0:
+            for f in self.task.input:
+                try:
+                    f.path.unlink()
+                    if len(list(f.path.parent.iterdir())) == 0:
+                        f.path.parent.rmdir()
+                except Exception as e:
+                    lg.error(f"Failed to delete {f.path.resolve()}: {e}")
 
 
 class Transcode:
@@ -206,7 +196,7 @@ class Transcode:
             )
 
         self.task = task
-        self.total_duration = sum(f.duration for f in task.input)
+        self.total_duration = task.trimmed_duration
         self.progress = VideoRunning(
             uid=task.uid,
             input=task.input,
@@ -256,9 +246,10 @@ class Transcode:
 
     async def cancel(self, sig: str):
         await self.monitor.cancel(sig)
-        self.proc.kill()
-        await self.proc.wait()
-        self.task.output.unlink(missing_ok=True)
+        if self.proc.returncode is None:
+            self.proc.kill()
+            await self.proc.wait()
+            self.task.output.unlink(missing_ok=True)
 
     async def wait(self):
         try:
@@ -310,7 +301,7 @@ class Transcode:
         return [
             "-filter_complex",
             f"{''.join(audios)}"
-            f"{''.join(f"[{i}:v:0][audio{i}]" for i in range(len(self.task.input)))}"
+            f"{''.join(f'[{i}:v:0][audio{i}]' for i in range(len(self.task.input)))}"
             f"concat=n={len(self.task.input)}:v=1:a=1[outv][outa];"
             f"[outv]{','.join(filters)}[v]",
             "-map",
@@ -329,6 +320,11 @@ class Transcode:
             "-y" if self.task.settings.overwrite else "-n",
             *[arg for f in self.task.input for arg in ("-i", str(f.path.resolve()))],
             *self._filter(),
+            *(
+                ["-ss", str(self.task.args.trim_start), "-t", str(self.total_duration)]
+                if self.task.args.trim_start or self.task.args.trim_end
+                else []
+            ),
             "-c:v",
             "libsvtav1",
             "-b:v",
@@ -387,9 +383,9 @@ class Transcode:
             self.progress.bitrate = value
         elif key == "total_size":
             self.progress.size = (
-                f"{int(value)/1024:.2f} KB"
+                f"{int(value) / 1024:.2f} KB"
                 if int(value) < 1024**2
-                else f"{int(value)/1024**2:.2f} MB"
+                else f"{int(value) / 1024**2:.2f} MB"
             )
         elif key == "out_time_us":
             self.progress.completed_duration = timedelta(microseconds=int(value))

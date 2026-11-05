@@ -49,11 +49,11 @@ jobs:
           mkdir release backend 
 
           cp -r build/client release/dist
-          cp -r api release/api
+          cp -r src release/api
           cp pyproject.toml uv.lock release/api
           cp nginx_entrypoint.sh release/
 
-          cp -r api/* backend/
+          cp -r src backend/src
           cp pyproject.toml uv.lock backend/
 
           tar -czf release.tar.gz release

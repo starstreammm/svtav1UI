@@ -1,15 +1,14 @@
 import { IconButton } from "@mui/material";
-import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
+import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
 import { enqueueSnackbar, closeSnackbar, type VariantType } from "notistack";
 import { HTTPError, TimeoutError } from "ky";
-
 
 export let openMsg = true;
 
 export function pushMsg(
     text: string,
     level: VariantType = "info",
-    timeout: number = 6000
+    timeout: number = 6000,
 ) {
     if (!openMsg) return;
 
@@ -28,11 +27,7 @@ export function pushMsg(
     });
 }
 
-
-export function pushError(
-    error: unknown,
-    prefix = "",
-) {
+export function pushError(error: unknown, prefix = "") {
     if (!openMsg) return;
 
     let text = "";
@@ -59,26 +54,19 @@ export function pushError(
                 typeof data.detail === "string"
             ) {
                 parts.push(data.detail);
-            }
-            else {
+            } else {
                 parts.push("Unknown error.");
             }
 
             text = parts.join(" - ");
-        }
-
-        else if (error instanceof TimeoutError) {
+        } else if (error instanceof TimeoutError) {
             text = "Request timeout";
-        }
-
-        else if (
+        } else if (
             error instanceof DOMException &&
             error.name === "AbortError"
         ) {
             text = "Request aborted";
-        }
-
-        else if (error instanceof Error) {
+        } else if (error instanceof Error) {
             const msg = error.message;
 
             if (
@@ -95,13 +83,9 @@ export function pushError(
             } else {
                 text = msg;
             }
-        }
-
-        else if (typeof error === "string") {
+        } else if (typeof error === "string") {
             text = error;
-        }
-
-        else {
+        } else {
             try {
                 text = JSON.stringify(error);
             } catch {
@@ -126,7 +110,6 @@ export function pushError(
 export function clearAllMsg() {
     closeSnackbar();
 }
-
 
 export function setOpenMsg(open: boolean) {
     if (openMsg === false && open === true) {

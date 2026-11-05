@@ -6,6 +6,8 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import http_exception_handler
+from starlette.exceptions import HTTPException
 from fastapi.responses import JSONResponse
 from fastapi.concurrency import asynccontextmanager
 
@@ -86,6 +88,12 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(HTTPException)
+async def logged_http_exception_handler(request: Request, exc: HTTPException):
+    lg.error(f"HTTP {exc.status_code}: {exc.detail}")
+    return await http_exception_handler(request, exc)
 
 
 @app.exception_handler(RequestValidationError)

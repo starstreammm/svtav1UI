@@ -18,9 +18,11 @@ class Audio:
     def __init__(self, task: VideoTaskInfo):
         # init & validate the file
         self.inputs = [t.path for t in task.input]
+        self.trim_start = task.args.trim_start
+        self.trim_end = task.args.trim_end
         self.uuid = uuid.uuid4().hex
         self.output = TEMP_PATH / f"{self.uuid}.wav"
-        self.total_duration = sum(f.duration for f in task.input)
+        self.total_duration = task.trimmed_duration
         self.timer = Timer()
         self.progress = AudioRunning(
             input=self.inputs,
@@ -106,6 +108,11 @@ class Audio:
             "-y",
             *[arg for f in self.inputs for arg in ("-i", str(f.resolve()))],
             *self._filter(),
+            *(
+                ["-ss", str(self.trim_start), "-t", str(self.total_duration)]
+                if self.trim_start or self.trim_end
+                else []
+            ),
             "-ar",
             "16000",
             "-ac",

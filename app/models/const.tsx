@@ -1,5 +1,4 @@
-export const UI_VERSION = "4.1.2";
-
+export const UI_VERSION = "4.2.0";
 
 export const Language = {
     en: "English",
@@ -16,10 +15,9 @@ export const Language = {
     pt: "Portuguese",
     ar: "Arabic",
     th: "Thai",
-    vi: "Vietnamese"
+    vi: "Vietnamese",
 };
 export type LanguageKey = keyof typeof Language;
-
 
 export const Rotate = [
     "90° clockwise and flip vertically",

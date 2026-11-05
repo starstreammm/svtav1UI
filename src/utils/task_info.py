@@ -283,7 +283,7 @@ class TaskInfo:
     def _check_sar(sar: str) -> str:
         if not sar in ["N/A", "1:1"]:
             sar_w, sar_h = map(float, sar.split(":"))
-            return f"scale=trunc(iw*{sar_w/sar_h}/2)*2:trunc(ih/2)*2"
+            return f"scale=trunc(iw*{sar_w / sar_h}/2)*2:trunc(ih/2)*2"
         return ""
 
     @staticmethod
@@ -322,7 +322,7 @@ class TaskInfo:
             cmd += f"matrixin={cs}:"
 
         if ct == "":
-            cmd += f"transferin={'smpte2084' if hdr else ('bt709' if type == "video" else 'iec61966-2-1')}:"
+            cmd += f"transferin={'smpte2084' if hdr else ('bt709' if type == 'video' else 'iec61966-2-1')}:"
         else:
             cmd += f"transferin={ct}:"
 
@@ -473,7 +473,10 @@ class BatchTaskInfo:
                 await _sem.acquire()
                 workers.append(asyncio.create_task(sem_task(file)))
 
-            await asyncio.gather(*workers, return_exceptions=True)
+            results_or_errors = await asyncio.gather(*workers, return_exceptions=True)
+            for result in results_or_errors:
+                if isinstance(result, Exception):
+                    raise result
 
         except asyncio.CancelledError:
             for worker in workers:

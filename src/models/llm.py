@@ -42,6 +42,8 @@ class LLMApiBase(BaseModel):
 
 class LLMWaiting(LLMTaskInfo):
     uid: int
+    retry: int = 0
+    error: list[str] = []
 
 
 class LLMRunning(LLMApiBase, LLMWaiting, ApiRunningBase):

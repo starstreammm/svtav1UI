@@ -66,18 +66,21 @@ Follow the instruction from [ffmpeg.org](https://ffmpeg.org).
 
 ```bash
 tar -xzf backend.tar.gz
+cd backend
 ```
 
-- Install pip packages:
+- Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then sync the core dependencies:
 
-```bas
+```bash
 uv sync
 ```
 
-- Run Api:
+The optional LLM packages are not installed by default. To enable translation, choose the extras described in step 6.
+
+- Run Api from the directory containing `pyproject.toml`:
 
 ```bash
-uv run python api/main.py
+uv run python src/main.py
 ```
 
 ### 3. Install Docker
@@ -114,27 +117,32 @@ The ASR function is base on it.
 
 To install, follow the instructions at [Whisper.cpp](https://github.com/ggml-org/whisper.cpp).
 
-### 6. (Optional) Install LLM framework
+### 6. (Optional) Install LLM packages
 
-You can choose one from openai API, mlx and llama.
+Choose one or more [uv extras](https://docs.astral.sh/uv/concepts/projects/sync/#syncing-optional-dependencies) defined in `pyproject.toml`. Run these commands from the directory containing `pyproject.toml`.
 
-For OpenAI API,
-
-```bash
-uv pip install openai
-```
-
-For MLX (only recommendated for Apple Silicon),
+For OpenAI-compatible APIs (`openai`):
 
 ```bash
-uv pip install mlx-lm
+uv sync --extra openai
+uv run --extra openai python src/main.py
 ```
 
-For llama.cpp,
+For MLX on Apple Silicon Macs (`mlx`):
 
 ```bash
-uv pip install llama-cpp-python
+uv sync --extra mlx
+uv run --extra mlx python src/main.py
 ```
+
+For local models through llama.cpp (`llama`):
+
+```bash
+uv sync --extra llama
+uv run --extra llama python src/main.py
+```
+
+To enable multiple backends, repeat `--extra`, for example `uv sync --extra openai --extra llama`. Use the same extras when running the API. Include every extra you want to keep whenever you run `uv sync`, because it removes packages that are not selected.
 
 ## Links
 
