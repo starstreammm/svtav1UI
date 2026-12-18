@@ -49,6 +49,7 @@ def fetch_ApiWaiting(row) -> ApiWaiting:
             eta=ImageETAInfo.model_validate_json(row["eta"]),
             retry=row["retry"],
             error=json.loads(row["error"]),
+            ffmpeg_commands=row["ffmpeg_commands"],
         )
     else:
         return VideoWaiting(
@@ -58,7 +59,23 @@ def fetch_ApiWaiting(row) -> ApiWaiting:
             eta=VideoETAInfo.model_validate_json(row["eta"]),
             retry=row["retry"],
             error=json.loads(row["error"]),
+            ffmpeg_commands=row["ffmpeg_commands"],
         )
+
+
+def waiting_values(task: VideoTaskInfo | ImageTaskInfo) -> tuple[str, ...]:
+    eta = (
+        task.eta
+        if isinstance(task, VideoWaiting | ImageWaiting)
+        else ETA.get_info(task)
+    )
+    return (
+        eta.model_dump_json(),
+        json.dumps([f.model_dump(mode="json") for f in task.input], ensure_ascii=False),
+        str(task.output.resolve()),
+        task.args.model_dump_json(),
+        task.settings.model_dump_json(),
+    )
 
 
 def insert_waiting(
@@ -88,20 +105,13 @@ def insert_waiting(
     return db.execute(
         f"""
         INSERT INTO waiting
-        ({"uid, " if uid is not None else ""}sort, eta, input, output, args, settings, retry, error)
-        VALUES ({"?, " if uid is not None else ""}?, ?, ?, ?, ?, ?, ?, ?);
+        ({"uid, " if uid is not None else ""}sort, eta, input, output, args, settings, retry, error, ffmpeg_commands)
+        VALUES ({"?, " if uid is not None else ""}?, ?, ?, ?, ?, ?, ?, ?, ?);
         """,
         *([uid] if uid is not None else []),
         sort,
-        (
-            task.eta.model_dump_json()
-            if isinstance(task, VideoWaiting | ImageWaiting)
-            else ETA.get_info(task).model_dump_json()
-        ),
-        json.dumps([f.model_dump(mode="json") for f in task.input], ensure_ascii=False),
-        str(task.output.resolve()),
-        task.args.model_dump_json(),
-        task.settings.model_dump_json(),
+        *waiting_values(task),
         getattr(task, "retry", 0),
         json.dumps(getattr(task, "error", []), ensure_ascii=False),
+        getattr(task, "ffmpeg_commands", ""),
     )

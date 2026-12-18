@@ -9,12 +9,13 @@ const apiUrl = getLocalStorage("apiUrl", "local");
 export async function submitTask(
     task: ImageTaskInfo,
     priority: boolean,
-    abortController: AbortController
+    abortController: AbortController,
+    update?: number,
 ) {
     try {
         await api.post(`${apiUrl}/task/submit`, {
             json: task,
-            searchParams: { priority: priority },
+            searchParams: { priority, update },
             timeout: 3 * 60 * 1000, // 3 minutes
             signal: abortController.signal,
         });

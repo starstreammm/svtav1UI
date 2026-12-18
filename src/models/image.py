@@ -62,6 +62,7 @@ class ImageWaiting(ImageApiBase, ImageTaskInfo):
     eta: ImageETAInfo
     retry: int = 0
     error: list[str] = []
+    ffmpeg_commands: str = Field(default="", exclude=True)
 
 
 class ImageRunningItem(ImageInfoForTask):
@@ -98,6 +99,7 @@ class ImageRunning(ImageApiBase, ApiRunningBase):
 class ImageFailed(ImageApiBase, ImageTaskInfo):
     uid: int
     error: list[str]
+    ffmpeg_commands: str
     time: datetime
 
 

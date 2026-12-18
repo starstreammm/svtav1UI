@@ -1,4 +1,4 @@
-import { TableRow, TableCell, IconButton, Collapse, Box, Typography } from "@mui/material";
+import { TableRow, TableCell, IconButton, Tooltip } from "@mui/material";
 import DeleteRoundedIcon from '@mui/icons-material/DeleteRounded';
 import InfoOutlineRoundedIcon from '@mui/icons-material/InfoOutlineRounded';
 import ReplayRoundedIcon from '@mui/icons-material/ReplayRounded';
@@ -7,8 +7,8 @@ import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded';
 
 import { useState } from "react";
 import type { ApiFailed, ImageFailed, LLMFailed, VideoFailed } from "~/models/failed";
-import { PanelTitle } from "~/routes/running/component";
-import { TaskInfoItemBase } from "~/components/task_info";
+import { ImageWaitingDetails, VideoWaitingDetails } from "~/routes/waiting/details";
+import { LLMCompletedDetails } from "~/routes/completed/details";
 import VideoInsert from "~/insert/video";
 import ImageInsert from "~/insert/image";
 import LLMInsert from "~/insert/llm";
@@ -17,11 +17,15 @@ import { deleteFailedTask } from "./function";
 
 
 
-function FailedItemBase({ task, input, InsertDialog, onDelete }: {
+interface RetryProps {
+    lock: string | null;
+    onDelete: () => void;
+}
+
+function FailedItemBase({ task, input, InsertDialog, lock, onDelete }: RetryProps & {
     task: ApiFailed;
     input: string;
     InsertDialog: React.ComponentType<{ retry_task: any, onClose: () => void, onCancel: () => void }>;
-    onDelete: () => void;
 }) {
     const [error, setError] = useState<boolean>(false);
     const [insert, setInsert] = useState<boolean>(false);
@@ -33,6 +37,7 @@ function FailedItemBase({ task, input, InsertDialog, onDelete }: {
                 <ErrorDetailsDialog
                     onClose={() => setError(false)}
                     errors={task.error}
+                    commands={task.type === "llm" ? undefined : task.ffmpeg_commands}
                 />
             }
             {insert &&
@@ -51,12 +56,22 @@ function FailedItemBase({ task, input, InsertDialog, onDelete }: {
                 <TableCell className="col-2">{task.output}</TableCell>
                 <TableCell className="no-wrap">{new Date(task.time).toLocaleString()}</TableCell>
                 <TableCell className="no-wrap">
-                    <IconButton onClick={() => setError(true)}>
+                    <IconButton aria-label="Error details" onClick={(event) => {
+                        event.stopPropagation();
+                        setError(true);
+                    }}>
                         <InfoOutlineRoundedIcon />
                     </IconButton>
-                    <IconButton onClick={() => setInsert(true)}>
-                        <ReplayRoundedIcon />
-                    </IconButton>
+                    <Tooltip title={lock ?? "Retry task"}>
+                        <span>
+                            <IconButton disabled={lock !== null} aria-label="Retry task" onClick={(event) => {
+                                event.stopPropagation();
+                                setInsert(true);
+                            }}>
+                                <ReplayRoundedIcon />
+                            </IconButton>
+                        </span>
+                    </Tooltip>
                     <IconButton onClick={() => {
                         onDelete();
                         deleteFailedTask(task.uid);
@@ -66,46 +81,38 @@ function FailedItemBase({ task, input, InsertDialog, onDelete }: {
                     {extend ? <ExpandLessRoundedIcon /> : <ExpandMoreRoundedIcon />}
                 </TableCell>
             </TableRow>
-            <TableRow sx={{ p: 0, m: 0 }}>
-                <TableCell colSpan={4} sx={{ p: 0, m: 0 }}>
-                    <Collapse in={extend} timeout="auto" unmountOnExit sx={{ flexShrink: 0 }}>
-                        <Box sx={{ display: "flex", flexDirection: "column", gap: 1, p: 3 }}>
-                            <PanelTitle title="Error Details" />
-                            <TaskInfoItemBase pl={3} size="body1" content={
-                                task.error.map((err, index) => ["Attempt " + (index + 1), err])
-                            } />
-                        </Box>
-                    </Collapse>
-                </TableCell>
-            </TableRow >
+            {task.type === "image" && <ImageWaitingDetails task={task} extend={extend} colSpan={4} />}
+            {task.type === "video" && <VideoWaitingDetails task={task} extend={extend} colSpan={4} />}
+            {task.type === "llm" && <LLMCompletedDetails task={task} extend={extend} colSpan={4} />}
         </>
     );
 }
 
 
-export function VideoFailedItem({ task, onDelete }: { task: VideoFailed, onDelete: () => void }) {
+export function VideoFailedItem({ task, ...retryProps }: RetryProps & { task: VideoFailed }) {
     return <FailedItemBase
         task={task}
         input={task.input.map(file => file.path.split("/").slice(-1)[0]).join(", ")}
         InsertDialog={VideoInsert}
-        onDelete={onDelete}
+        {...retryProps}
     />;
 }
 
 
-export function ImageFailedItem({ task, onDelete }: { task: ImageFailed, onDelete: () => void }) {
+export function ImageFailedItem({ task, ...retryProps }: RetryProps & { task: ImageFailed }) {
     return <FailedItemBase
         task={task}
         input={task.input.map(file => file.path.split("/").slice(-1)[0]).join(", ")}
         InsertDialog={ImageInsert}
-        onDelete={onDelete}
+        {...retryProps}
     />;
 }
 
-export function LLMFailedItem({ task, onDelete }: { task: LLMFailed, onDelete: () => void }) {
+export function LLMFailedItem({ task, ...retryProps }: RetryProps & { task: LLMFailed }) {
     return <FailedItemBase
         task={task}
         input={task.input}
-        InsertDialog={LLMInsert} onDelete={onDelete}
+        InsertDialog={LLMInsert}
+        {...retryProps}
     />;
 }

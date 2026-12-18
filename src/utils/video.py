@@ -25,6 +25,7 @@ ENV["SVT_LOG"] = "2"
 class Video:
     def __init__(self, task: VideoWaiting):
         self.task = task
+        self.translator_settings = SettingsManager._translator
         self.timer = Timer()
 
         # process
@@ -97,7 +98,7 @@ class Video:
                         input=self.audio.output,
                         output=self.task.output,
                         subtitle=self.task.args.subtitle,
-                        settings=SettingsManager._translator,
+                        settings=self.translator_settings,
                     )
                 )
 
@@ -117,7 +118,12 @@ class Video:
         except Exception as e:
             lg.error(f"Video task failed: {e}")
             await self._stop_workers()
-            save_task_error(self.task, e)
+            commands = [
+                worker.command
+                for worker in (self.audio, self.transcode)
+                if worker is not None
+            ]
+            save_task_error(self.task, e, ffmpeg_commands=commands)
             return False
 
         else:
@@ -218,12 +224,15 @@ class Transcode:
         self = cls(task)
 
         # run command
+        command = self._command()
         self.proc = await asyncio.create_subprocess_exec(
-            *self._command(),
+            *command,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=ENV,
         )
+        self.command = shlex.join(command)
+        lg.debug(f"Initialized Video task: {self.command}")
         self.psutil_proc = psutil.Process(self.proc.pid)
         self.monitor = Monitor(proc=self.proc, decoder=self._decoder)
         return self
@@ -271,7 +280,7 @@ class Transcode:
             filters.append("pad=ceil(iw/2)*2:ceil(ih/2)*2")
 
         # rotate
-        if self.task.args.rotate:
+        if self.task.args.rotate is not None:
             if self.task.args.rotate in range(0, 4):
                 filters.append(f"transpose={self.task.args.rotate}")
             elif self.task.args.rotate == 4:
@@ -357,7 +366,6 @@ class Transcode:
             str(self.task.output.resolve()),
         ]
 
-        lg.debug(f"Initialized Video task: {' '.join(shlex.quote(arg) for arg in cmd)}")
         return cmd
 
     def _decoder(self, raw_line: str) -> None:

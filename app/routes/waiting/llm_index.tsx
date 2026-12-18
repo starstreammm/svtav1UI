@@ -4,8 +4,10 @@ import {
     TableHead,
     TableRow,
     IconButton,
+    Tooltip,
 } from '@mui/material';
 import DeleteRoundedIcon from '@mui/icons-material/DeleteRounded';
+import EditRoundedIcon from '@mui/icons-material/EditRounded';
 
 import { useEffect, useState } from 'react';
 
@@ -13,13 +15,16 @@ import type { LLMWaiting } from "~/models/waiting";
 import { Language } from "~/models/const";
 import { NoContent } from "~/components/no_content";
 import { TableListContainer } from '~/components/frame';
+import LLMInsert from "~/insert/llm";
 import { fetchLLMWaitingList, deleteLLMWaitingItem } from "./function";
 
 
 export default function LLMWaiting() {
     const [tasks, setTasks] = useState<LLMWaiting[]>([]);
+    const [editing, setEditing] = useState<LLMWaiting | null>(null);
 
-    useEffect(() => { fetchLLMWaitingList().then(data => setTasks(data)); }, []);
+    const refreshList = () => fetchLLMWaitingList().then(setTasks);
+    useEffect(() => { refreshList(); }, []);
 
 
 
@@ -27,6 +32,16 @@ export default function LLMWaiting() {
 
     return (
         <TableListContainer>
+            {editing &&
+                <LLMInsert
+                    edit_task={editing}
+                    onClose={() => {
+                        setEditing(null);
+                        refreshList();
+                    }}
+                    onCancel={() => setEditing(null)}
+                />
+            }
             <TableHead>
                 <TableRow>
                     <TableCell align='center' className="no-wrap">UID</TableCell>
@@ -43,16 +58,21 @@ export default function LLMWaiting() {
             </TableHead>
             <TableBody>
                 {tasks.map((task) => (
-                    <TableRow key={task.output}>
+                    <TableRow key={task.uid}>
                         <TableCell align='center' className="no-wrap">{task.uid}</TableCell>
                         <TableCell className="col-1">{task.input}</TableCell>
                         <TableCell className="col-2">{task.output}</TableCell>
                         <TableCell align='center' className="no-wrap">{Language[task.args.original]}</TableCell>
                         <TableCell align='center' className="no-wrap">{Language[task.args.destination]}</TableCell>
                         <TableCell align='center' className="no-wrap">
-                            <IconButton onClick={() => deleteLLMWaitingItem(task.uid!)}>
+                            <IconButton onClick={() => deleteLLMWaitingItem(task.uid).then(refreshList)}>
                                 <DeleteRoundedIcon color='error' />
                             </IconButton>
+                            <Tooltip title="Edit Task" placement="bottom">
+                                <IconButton aria-label="Edit task" onClick={() => setEditing(task)}>
+                                    <EditRoundedIcon />
+                                </IconButton>
+                            </Tooltip>
                         </TableCell>
                     </TableRow>
                 ))}

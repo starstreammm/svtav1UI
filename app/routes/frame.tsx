@@ -15,7 +15,7 @@ import CheckCircleRoundedIcon from '@mui/icons-material/CheckCircleRounded';
 import CancelOutlinedIcon from '@mui/icons-material/CancelOutlined';
 import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded';
 import TuneRoundedIcon from '@mui/icons-material/TuneRounded';
-import AddBoxRoundedIcon from '@mui/icons-material/AddBoxRounded';
+import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 
 import { useNavigate, Outlet, useLocation } from "react-router";
 
@@ -25,6 +25,7 @@ import AppBarComponent from "~/components/appbar";
 import VideoInsert from "~/insert/video";
 import ImageInsert from "~/insert/image";
 import LLMInsert from "~/insert/llm";
+import { useFunctionHealth } from "~/hooks/health";
 
 const drawerWidth = 218;
 
@@ -33,6 +34,13 @@ export default function Home() {
     const navigate = useNavigate();
 
     const [insertOpen, setInsertOpen] = useState<number>(-1);
+    const health = useFunctionHealth();
+    const subtitlesOnly = health.video !== null && health.ffmpeg === null && health.translator === null;
+    const insertOptions = [
+        { label: subtitlesOnly ? "Subtitle" : "Video", lock: subtitlesOnly ? null : health.video },
+        { label: "Image", lock: health.image },
+        { label: "LLM", lock: health.translator },
+    ];
 
     return (
         <>
@@ -130,13 +138,13 @@ export default function Home() {
                             </ListSubheader>
                         }
                     >
-                        {["Video", "Image", "LLM"].map((text, index) =>
-                            <ListItem disablePadding key={text}>
-                                <ListItemButton onClick={() => setInsertOpen(index)}>
+                        {insertOptions.map(({ label, lock }, index) =>
+                            <ListItem disablePadding key={label}>
+                                <ListItemButton disabled={lock !== null} onClick={() => setInsertOpen(index)}>
                                     <ListItemIcon>
-                                        <AddCircleRoundedIcon />
+                                        {lock ? <LockOutlinedIcon /> : <AddCircleRoundedIcon />}
                                     </ListItemIcon>
-                                    <ListItemText primary={`Insert ${text} Task`} />
+                                    <ListItemText primary={`Insert ${label} Task`} secondary={lock ?? (subtitlesOnly && index === 0 ? health.video : null)} />
                                 </ListItemButton>
                             </ListItem>
                         )}

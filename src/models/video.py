@@ -107,6 +107,7 @@ class VideoWaiting(VideoApiBase, VideoTaskInfo):
     eta: VideoETAInfo
     retry: int = 0
     error: list[str] = []
+    ffmpeg_commands: str = Field(default="", exclude=True)
 
 
 class VideoRunning(VideoApiBase, VideoTaskInfo, ApiRunningBase):
@@ -132,6 +133,7 @@ class VideoRunning(VideoApiBase, VideoTaskInfo, ApiRunningBase):
 class VideoFailed(VideoApiBase, VideoTaskInfo):
     uid: int
     error: list[str]
+    ffmpeg_commands: str
     time: datetime
 
 

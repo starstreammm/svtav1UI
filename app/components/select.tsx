@@ -29,13 +29,15 @@ export function RotateSelector({ value, onChange, small }: {
 }
 
 
-export function OrgLangSelector({ value, onChange }: {
+export function OrgLangSelector({ value, onChange, clearOnly = false }: {
     value: LanguageKey | null | undefined;
     onChange: (value: LanguageKey | null) => void;
+    clearOnly?: boolean;
 }) {
     return (
         <Select
             value={value ?? "null"}
+            disabled={clearOnly && !value}
             onChange={(e) => {
                 onChange(e.target.value === "null" ? null : e.target.value);
             }}
@@ -46,7 +48,7 @@ export function OrgLangSelector({ value, onChange }: {
             {Object.entries(Language)
                 .filter(([key]) => key !== "zh-CN" && key !== "zh-TW")
                 .map(([key, value]) => (
-                    <MenuItem key={key} value={key}>
+                    <MenuItem key={key} value={key} disabled={clearOnly}>
                         {value}
                     </MenuItem>
                 ))
@@ -56,11 +58,20 @@ export function OrgLangSelector({ value, onChange }: {
 }
 
 
-export function DestLangSelector({ org, value, onChange }: {
-    org?: LanguageKey | null | undefined;
+export function isValidDestination(originals: LanguageKey[], destination: string) {
+    return destination !== "zh" && originals.every(original =>
+        original !== destination &&
+        !(original === "zh" && (destination === "zh-CN" || destination === "zh-TW"))
+    );
+}
+
+export function DestLangSelector({ org, value, onChange, clearOnly = false }: {
+    org: LanguageKey | LanguageKey[] | null | undefined;
     value: LanguageKey | null | undefined;
     onChange: (value: LanguageKey | null) => void;
+    clearOnly?: boolean;
 }) {
+    const originals = Array.isArray(org) ? org : org ? [org] : [];
     return (
         <Select
             value={value ?? "null"}
@@ -69,19 +80,16 @@ export function DestLangSelector({ org, value, onChange }: {
             }}
             displayEmpty
             sx={{ width: 138, ml: 1 }}
-            disabled={!org}
+            disabled={org == null || (clearOnly && !value)}
         >
             <MenuItem value={"null"}>None</MenuItem>
+            {value && !isValidDestination(originals, value) &&
+                <MenuItem value={value} disabled>{Language[value]}</MenuItem>
+            }
             {Object.entries(Language)
-                .filter(([key]) => (
-                    key !== org
-                    && key !== "zh"
-                    && !(
-                        org === "zh"
-                        && (key === "zh-CN" || key === "zh-TW")
-                    )
-                )).map(([key, value]) => (
-                    <MenuItem key={key} value={key}>
+                .filter(([key]) => isValidDestination(originals, key))
+                .map(([key, value]) => (
+                    <MenuItem key={key} value={key} disabled={clearOnly}>
                         {value}
                     </MenuItem>
                 ))

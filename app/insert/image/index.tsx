@@ -16,38 +16,48 @@ import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from "react-router";
 
 import type { ImageInfo, ImageTaskInfo } from "~/models/task";
+import type { ImageWaiting } from "~/models/waiting";
 import type { TranscodeSettings } from '~/models/settings';
 import type { ImageInsertConfig } from "../models";
-import useLocalStorage, { updateLocalStorage } from '~/hooks/storage';
+import useLocalStorage from '~/hooks/storage';
+import { useFunctionHealth } from "~/hooks/health";
 import { EtaText, getEta } from "~/hooks/eta";
 import { pushMsg } from '~/components/error_popout';
 import { NobarOverflow, ColumnWidth } from "~/components/frame";
 import PathSelector from "~/components/pathselector";
 import { SettingItemFrame } from "~/routes/settings/components/frame";
 import { SettingSlider } from "~/routes/settings/components/slider";
+import { defaultTranscodeConfig } from "~/routes/settings/default";
 import { fetchTranscodeSettings } from "~/routes/settings/function";
 import { fetchTaskInfo, fetchBatchTaskInfo, submitTask } from "./function";
 import InputPart from "../file_selector";
+import { appendUniqueFiles, findDuplicatePath } from "../file_paths";
 import { BatchRenameDialog, ResetDefaultNameDialog } from "../rename";
 import ImageRotateDialog from "./rotate";
 
-export default function VideoInsertTaskDialog({
+export default function ImageInsertTaskDialog({
     retry_task,
+    edit_task,
     onClose,
     onCancel,
 }: {
     retry_task?: ImageTaskInfo;
+    edit_task?: ImageWaiting;
     onClose: () => void;
     onCancel: () => void;
 }) {
     // const
     const navigate = useNavigate();
+    const { image: lock } = useFunctionHealth();
 
     // data 
-    const [output, setOutput] = useLocalStorage("outputPath", "local", "local");
-    const [settings, setSettings] = useState<TranscodeSettings>({} as TranscodeSettings);
-    const [config, setConfig] = useState<ImageInsertConfig>({} as ImageInsertConfig);
-    const [files, setFiles] = useState<ImageInfo[]>([]);
+    const initialTask = edit_task ?? retry_task;
+    const [output, setOutput] = useLocalStorage(initialTask ? null : "outputPath", initialTask?.output ?? "local", "local");
+    const [settings, setSettings] = useState<TranscodeSettings>(initialTask?.settings ?? defaultTranscodeConfig);
+    const [config, setConfig] = useState<ImageInsertConfig>({ priority: false });
+    const [files, setFiles] = useState<ImageInfo[]>(initialTask?.input ?? []);
+    const [args, setArgs] = useState(initialTask?.args);
+    const { crf, cpu_used } = args ?? settings;
     const [eta, setEta] = useState<number>(-1);
     const [batchRename, setBatchRename] = useState(false);
     const [resetRename, setResetRename] = useState(false);
@@ -61,57 +71,64 @@ export default function VideoInsertTaskDialog({
         else {
             getEta({
                 input: files,
-                args: { crf: settings.crf, cpu_used: settings.cpu_used },
+                args: { crf, cpu_used },
                 output: "",
                 settings: settings,
             } satisfies ImageTaskInfo).then((eta) => setEta(eta));
         }
-    }, [files, settings.cpu_used, settings.crf]);
+    }, [files, cpu_used, crf]);
 
     // state 
     const [inserting, setInserting] = useState(false);
+    const [addingFiles, setAddingFiles] = useState(false);
 
     useEffect(() => {
-        if (retry_task) {
-            setFiles(retry_task.input);
-            setSettings(retry_task.settings);
-            updateLocalStorage("outputPath", retry_task.output, "local");
-        }
-        else
+        if (!initialTask)
             fetchTranscodeSettings().then(setSettings);
-    }, []);
+    }, [initialTask]);
 
+
+    const duplicatePath = findDuplicatePath(files);
+    const canSubmit = lock === null && !addingFiles && files.length > 0 && duplicatePath === undefined;
 
     const onCommit = () => {
+        if (!canSubmit) return;
         setInserting(true);
         abortControllerRef.current = new AbortController();
         submitTask(
             {
                 input: files,
                 output: output,
-                args: { crf: settings.crf, cpu_used: settings.cpu_used },
+                args: { crf, cpu_used },
                 settings: settings,
             },
             config.priority,
             abortControllerRef.current,
+            edit_task?.uid,
         ).then(() => {
+            if (edit_task) {
+                pushMsg("Image task updated.", "success");
+                onClose();
+                return;
+            }
             pushMsg(`Image task with ${files.length} images inserted successfully.`, "success");
             onClose();
             if (retry_task)
                 navigate("/failed");
             else
                 navigate("/running");
-        })
+        }, () => setInserting(false));
     }
 
     return (
         <Dialog open fullScreen onClose={() => {
+            if (edit_task && inserting) return;
             abortControllerRef.current?.abort();
             onCancel();
         }}>
             <DialogTitle>
                 <Typography variant="h4" sx={{ fontWeight: "bold" }}>
-                    Insert Task
+                    {edit_task ? "Edit Image Task" : "Insert Task"}
                 </Typography>
             </DialogTitle>
             <DialogContent sx={{ p: 0 }}>
@@ -126,30 +143,24 @@ export default function VideoInsertTaskDialog({
                     <ColumnWidth width="38%">
                         <InputPart
                             type="image"
+                            duplicatePath={duplicatePath}
+                            onAddingChange={setAddingFiles}
                             disable_remove={retry_task?.input.length ?? 0}
                             files={files}
                             setFiles={setFiles}
                             onInsert={async (paths) => {
+                                let newFiles: ImageInfo[];
                                 if (typeof paths === "string") {
                                     abortControllerRef.current = new AbortController();
-                                    const result = await fetchBatchTaskInfo(paths, abortControllerRef.current);
-                                    setFiles((prev) => [
-                                        ...prev,
-                                        ...result
-                                    ]);
+                                    newFiles = await fetchBatchTaskInfo(paths, abortControllerRef.current);
                                 }
                                 else {
-                                    const result = await Promise.allSettled(
-                                        paths.map((path) => fetchTaskInfo(path))
+                                    const results = await Promise.allSettled(
+                                        [...new Set(paths)].map(path => fetchTaskInfo(path))
                                     );
-                                    setFiles((prev) => [
-                                        ...prev,
-                                        ...result
-                                            .filter(r => r.status === "fulfilled")
-                                            .map(r => r.value)
-                                    ]);
+                                    newFiles = results.filter(result => result.status === "fulfilled").map(result => result.value);
                                 }
-
+                                setFiles(prev => appendUniqueFiles(prev, newFiles));
                             }}
                             onAddNewCancel={() => abortControllerRef.current?.abort()}
                         />
@@ -228,7 +239,7 @@ export default function VideoInsertTaskDialog({
                             <Typography variant="h6" sx={{ fontWeight: "bold", mt: 3 }}>
                                 Settings
                             </Typography>
-                            <SettingItemFrame title="Priority" desc="Insert task(s) at the front of the queue.">
+                            <SettingItemFrame title="Priority" desc="Move this task to the front of the queue.">
                                 <Switch
                                     checked={config.priority}
                                     onChange={(e) => setConfig({ priority: e.target.checked })}
@@ -246,10 +257,24 @@ export default function VideoInsertTaskDialog({
                                     onChange={(e) => setSettings({ ...settings, delete_source: e.target.checked })}
                                 />
                             </SettingItemFrame>
+                            <SettingItemFrame title="Retry" desc="Number of times to retry a failed task.">
+                                <SettingSlider
+                                    value={settings.retry}
+                                    onChange={retry => setSettings({ ...settings, retry })}
+                                    min={0}
+                                    max={8}
+                                    step={1}
+                                    field={false}
+                                    field_width={false}
+                                />
+                            </SettingItemFrame>
                             <SettingItemFrame title="CRF" desc="Constant Rate Factor, lower is better quality.">
                                 <SettingSlider
-                                    value={settings.crf}
-                                    onChange={(v) => { setSettings({ ...settings, crf: v }) }}
+                                    value={crf}
+                                    onChange={(v) => {
+                                        setArgs({ crf: v, cpu_used });
+                                        setSettings({ ...settings, crf: v });
+                                    }}
                                     min={-1}
                                     max={36}
                                     step={1}
@@ -258,8 +283,11 @@ export default function VideoInsertTaskDialog({
                             </SettingItemFrame>
                             <SettingItemFrame title="cpu_used" desc="Encoding quality, lower is slower but better quality.">
                                 <SettingSlider
-                                    value={settings.cpu_used}
-                                    onChange={(v) => { setSettings({ ...settings, cpu_used: v }) }}
+                                    value={cpu_used}
+                                    onChange={(v) => {
+                                        setArgs({ crf, cpu_used: v });
+                                        setSettings({ ...settings, cpu_used: v });
+                                    }}
                                     min={0}
                                     max={16}
                                     step={1}
@@ -286,8 +314,13 @@ export default function VideoInsertTaskDialog({
                 </Box>
             </DialogContent>
             <DialogActions sx={{ pb: 3, pr: 3, gap: 1 }}>
+                {edit_task && files.length === 0 &&
+                    <Typography role="status" color="text.secondary">Add at least one image to save.</Typography>
+                }
+                {lock && <Typography role="status" color="text.secondary">{lock}</Typography>}
                 <Button
                     variant="outlined"
+                    disabled={!!edit_task && inserting}
                     onClick={() => {
                         abortControllerRef.current?.abort();
                         onCancel();
@@ -298,10 +331,11 @@ export default function VideoInsertTaskDialog({
                 <Button
                     variant="contained"
                     data-dialog-confirm onClick={onCommit}
+                    disabled={!canSubmit}
                     loading={inserting}
                     loadingPosition="end"
                 >
-                    Insert
+                    {edit_task ? "Save" : "Insert"}
                 </Button>
             </DialogActions>
         </Dialog >

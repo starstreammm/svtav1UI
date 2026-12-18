@@ -14,6 +14,7 @@ from fastapi.concurrency import asynccontextmanager
 from models import VERSION
 
 from utils.database import Database
+from utils.health import health as function_health
 from utils.logger import LoggerBase as lg
 from utils.eta import ETA
 from utils.queue import Queue
@@ -36,20 +37,17 @@ class IgnoreHealthFilter(logging.Filter):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Check ffmpeg
-    print("[1/6] Checking ffmpeg...")
-    if not shutil.which("ffmpeg"):
-        raise FileNotFoundError("ffmpeg not found in PATH. Please install ffmpeg.")
-
     # Initialize Components
-    print("[2/6] Initializing Logger...")
+    print("[1/6] Initializing Logger...")
     lg.init()
     logger = logging.getLogger("uvicorn.access")
     logger.addFilter(IgnoreHealthFilter())
-    print("[3/6] Initializing Database...")
+    print("[2/6] Initializing Database...")
     Database.init()
-    print("[4/6] Loading Configuration...")
+    print("[3/6] Loading Configuration...")
     await SettingsManager.init()
+    print("[4/6] Checking function availability...")
+    await function_health.refresh_all(SettingsManager._translator)
     print("[5/6] Training ETA Model...")
     ETA.init()
 
@@ -65,6 +63,7 @@ async def lifespan(app: FastAPI):
     # Cancel the task queue and wait for it to finish
     print("[1/3] Waiting the task loop to exist...")
     await app.state.queue.cancel("system")
+    await function_health.close()
     print("[2/3] Saving configuration...")
     await SettingsManager.close()
     print("[3/3] Closing database...")
@@ -134,4 +133,9 @@ app.include_router(plan_router)
 
 @app.get("/health")
 async def health():
-    return {"status": "ok"}
+    return {"status": "ok", "functions": function_health.status}
+
+
+@app.post("/health/recheck", status_code=204)
+async def recheck_health():
+    await function_health.refresh_all(SettingsManager._translator)

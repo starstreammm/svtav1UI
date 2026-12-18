@@ -41,7 +41,7 @@ async def list_directory(
                 file.append(p.name)
             if "image" in filter and p.suffix.lower() in ImageSuffixs:
                 file.append(p.name)
-            if "model" in filter and p.suffix.lower() in [".bin"]:
+            if "model" in filter and p.suffix.lower() in [".bin", ".gguf"]:
                 file.append(p.name)
             if "subtitle" in filter and p.suffix.lower() in [".srt"]:
                 file.append(p.name)

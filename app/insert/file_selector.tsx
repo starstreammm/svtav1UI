@@ -40,6 +40,7 @@ type FileSelectorProps =
     | {
         type: "image";
         disable_remove: number;
+        onAddingChange?: (adding: boolean) => void;
         files: ImageInfo[];
         setFiles: Dispatch<SetStateAction<ImageInfo[]>>;
         onInsert: (path: string | string[]) => Promise<void>;
@@ -64,8 +65,9 @@ type FileSelectorProps =
     };
 
 
-export default function FileSelector(props: FileSelectorProps) {
+export default function FileSelector(props: FileSelectorProps & { duplicatePath?: string; locked?: boolean }) {
     const [extend, setExtend] = useState<string | null>(null);
+    const locked = !!props.locked;
 
     return (
         <Box sx={{
@@ -75,6 +77,11 @@ export default function FileSelector(props: FileSelectorProps) {
             height: "100%",
         }}>
             <FileSelectorTitle {...props} />
+            {props.duplicatePath !== undefined &&
+                <Typography color="error" variant="body2" role="alert">
+                    Duplicate input path: {props.duplicatePath}. Include each file only once.
+                </Typography>
+            }
             <NobarOverflow>
                 <DragDropProvider
                     onDragEnd={(event) => {
@@ -88,7 +95,8 @@ export default function FileSelector(props: FileSelectorProps) {
                             <Fragment key={task.info.path}>
                                 <FileSelectorItem
                                     type="video"
-                                    disable_remove={index < props.disable_remove}
+                                    locked={locked}
+                                    disable_remove={locked || index < props.disable_remove}
                                     info={task.info}
                                     path={task.info.path}
                                     index={index}
@@ -115,7 +123,7 @@ export default function FileSelector(props: FileSelectorProps) {
                                 index={index}
                                 extend={extend}
                                 setExtend={setExtend}
-                                onDelete={(path) => props.setFiles(props.files.filter((task) => task.path !== path))}
+                                onDelete={() => props.setFiles(props.files.filter((_, i) => i !== index))}
                             />
                             <Collapse in={extend === task.path} timeout="auto" unmountOnExit sx={{ flexShrink: 0 }}>
                                 <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
@@ -128,8 +136,10 @@ export default function FileSelector(props: FileSelectorProps) {
                     )}
                     {props.type === "llm" && props.files.map((path, index) =>
                         <FileSelectorItem
+                            key={path[0]}
                             type="llm"
-                            disable_remove={index < props.disable_remove}
+                            locked={locked}
+                            disable_remove={locked || index < props.disable_remove}
                             path={path[0]}
                             lang={path[1]}
                             index={index}
@@ -137,18 +147,19 @@ export default function FileSelector(props: FileSelectorProps) {
                         />
                     )}
                 </DragDropProvider>
-                <FileSelectorAddNew
+                {!locked && <FileSelectorAddNew
                     onOpen={() => setExtend(null)}
+                    onAddingChange={props.type === "image" ? props.onAddingChange : undefined}
                     onInsert={props.onInsert}
                     onCancel={props.type !== "llm" ? props.onAddNewCancel : undefined}
                     filter={props.type === "llm" ? "subtitle" : props.type}
-                />
+                />}
             </NobarOverflow>
         </Box>
     );
 }
 
-function FileSelectorTitle(props: FileSelectorProps) {
+function FileSelectorTitle(props: FileSelectorProps & { locked?: boolean }) {
     return (
         <Box sx={{
             display: "flex",
@@ -156,10 +167,11 @@ function FileSelectorTitle(props: FileSelectorProps) {
             alignItems: "center",
         }}>
             <Typography variant="h6" sx={{ fontWeight: "bold" }}>
-                Add Files ({props.files.length})
+                {props.locked ? "Input Files" : "Add Files"} ({props.files.length})
             </Typography>
             <Box sx={{ display: "flex", alignItems: "center" }}>
                 <Button
+                    disabled={props.locked}
                     onClick={() => props.setFiles([])}
                     variant="outlined"
                     color="error"
@@ -176,7 +188,7 @@ function FileSelectorTitle(props: FileSelectorProps) {
                         <Switch
                             checked={props.config.allow_av1 ?? false}
                             onChange={(_, checked) => props.setConfig({ ...props.config, allow_av1: checked })}
-                            disabled={props.config.only_subtitle}
+                            disabled={props.locked || props.config.only_subtitle}
                         />
                         <Typography variant="body2" color="text.secondary">
                             Multi-in-one
@@ -184,7 +196,7 @@ function FileSelectorTitle(props: FileSelectorProps) {
                         <Switch
                             checked={props.config.multi_in_one ?? false}
                             onChange={(_, checked) => props.setConfig({ ...props.config, multi_in_one: checked })}
-                            disabled={props.config.only_subtitle}
+                            disabled={props.locked || props.config.only_subtitle}
                         />
                     </>
                 }
@@ -223,8 +235,8 @@ type FileSelectorItemProps =
         onDelete: (path: string) => void;
     };
 
-function FileSelectorItem(props: FileSelectorItemProps) {
-    const { ref, handleRef } = useSortable({ id: props.path[0], index: props.index });
+function FileSelectorItem(props: FileSelectorItemProps & { locked?: boolean }) {
+    const { ref, handleRef } = useSortable({ id: props.path, index: props.index, disabled: props.locked });
 
     return (
         <div ref={ref}>
@@ -236,7 +248,7 @@ function FileSelectorItem(props: FileSelectorItemProps) {
                     sx={{ gap: 1 }}
                 >
                     <ListItemIcon>
-                        <Tooltip title={props.disable_remove ? "The file is added by retrying failed task. Cannot be removed." : ""} placement="bottom">
+                        <Tooltip title={props.disable_remove ? "This file must stay in the task." : ""} placement="bottom">
                             <IconButton
                                 disabled={props.disable_remove}
                                 onClick={(e) => {
@@ -244,7 +256,7 @@ function FileSelectorItem(props: FileSelectorItemProps) {
                                     props.onDelete(props.path);
                                 }}
                             >
-                                <RemoveCircleRoundedIcon color="error" />
+                                <RemoveCircleRoundedIcon color={props.disable_remove ? "disabled" : "error"} />
                             </IconButton>
                         </Tooltip>
                     </ListItemIcon>
@@ -285,7 +297,7 @@ function FileSelectorItem(props: FileSelectorItemProps) {
                             </Tooltip>
                         </ListItemIcon>
                     )}
-                    <ListItemIcon>
+                    {!props.locked && <ListItemIcon>
                         <Tooltip title="Drag to reorder" placement="bottom">
                             <IconButton ref={handleRef} onPointerDown={(e) => {
                                 e.stopPropagation();
@@ -293,7 +305,7 @@ function FileSelectorItem(props: FileSelectorItemProps) {
                                 <BlurOnRoundedIcon />
                             </IconButton>
                         </Tooltip>
-                    </ListItemIcon>
+                    </ListItemIcon>}
                     {props.type !== "llm" &&
                         <ListItemIcon>
                             {props.extend === props.path
@@ -309,8 +321,9 @@ function FileSelectorItem(props: FileSelectorItemProps) {
 }
 
 
-export function FileSelectorAddNew({ onOpen, onInsert, onCancel, filter }: {
+export function FileSelectorAddNew({ onOpen, onInsert, onCancel, onAddingChange, filter }: {
     onOpen?: () => void;
+    onAddingChange?: (adding: boolean) => void;
     onInsert: (path: string | string[]) => Promise<void>;
     onCancel?: () => void;
     filter: "video" | "image" | "subtitle";
@@ -319,24 +332,24 @@ export function FileSelectorAddNew({ onOpen, onInsert, onCancel, filter }: {
     const [inserting, setInserting] = useState(false);
     const [path, setPath] = useLocalStorage("inputPath", "/", "local");
 
-    const handleInsert = (path: string) => {
+    const handleInsert = async (path: string) => {
         setInserting(true);
+        onAddingChange?.(true);
         setOpen(false);
-        fetchPathList(path, filter)
-            .then((data) => {
-                const exeReturn = async () => {
-                    if (data.dir.length === 0 && data.file.length === 0)
-                        await onInsert([path]);
-                    else if ((data.file.length > 0 && data.file.length < 30) || filter === "subtitle")
-                        await onInsert(data.file.map((file) => path + file));
-                    else
-                        await onInsert(path);
-                }
-                exeReturn().then(() => {
-                    setInserting(false);
-                    setPath(path.endsWith("/") ? path : path.slice(0, path.lastIndexOf("/") + 1));
-                });
-            })
+        try {
+            const data = await fetchPathList(path, filter);
+            if (data.dir.length === 0 && data.file.length === 0)
+                await onInsert([path]);
+            else if ((data.file.length > 0 && data.file.length < 30) || filter === "subtitle")
+                await onInsert(data.file.map((file) => path + file));
+            else
+                await onInsert(path);
+            setPath(path.endsWith("/") ? path : path.slice(0, path.lastIndexOf("/") + 1));
+        }
+        finally {
+            setInserting(false);
+            onAddingChange?.(false);
+        }
     }
 
 
@@ -426,7 +439,7 @@ export function FileSelectorAddNew({ onOpen, onInsert, onCancel, filter }: {
                             <AddCircleRoundedIcon />
                         </IconButton>
                     </ListItemIcon>
-                    <ListItemText primary="Add a video file or directory" />
+                    <ListItemText primary={`Add ${filter === "image" ? "an" : "a"} ${filter} file or directory`} />
                 </ListItemButton>
             </ListItem>
         );

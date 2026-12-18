@@ -1,6 +1,10 @@
-import { Box, Divider, Switch, Typography } from '@mui/material';
+import { Box, Button, Divider, Switch, Typography } from '@mui/material';
 import { useState, useEffect } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 
+import { api } from "~/hooks/api";
+import { getLocalStorage } from "~/hooks/storage";
+import { pushError } from "~/components/error_popout";
 import type { TranscodeSettings } from "~/models/settings";
 import { UI_VERSION } from "~/models/const";
 import { SettingItemFrame, SettingTitleFrame } from "~/routes/settings/components/frame";
@@ -11,6 +15,13 @@ import { defaultSystemConfig } from './default';
 export default function SystemSettingPage() {
     const [config, setConfig] = useState<TranscodeSettings>(defaultSystemConfig as TranscodeSettings);
     const [version, setVersion] = useState<string>("N/A");
+    const apiUrl = getLocalStorage("apiUrl", "local");
+    const client = useQueryClient();
+    const recheck = useMutation({
+        mutationFn: () => api.post(`${apiUrl}/health/recheck`),
+        onSuccess: () => client.invalidateQueries({ queryKey: ["health", apiUrl] }),
+        onError: error => pushError(error, "Recheck functions"),
+    });
 
     const update = (s: TranscodeSettings) => {
         updateTranscodeSettings(s).then(data => { setConfig(data); });
@@ -26,6 +37,11 @@ export default function SystemSettingPage() {
         <Box sx={{ display: "flex", flexDirection: "column", width: "100%", px: 3 }}>
             <SettingTitleFrame title="System Settings" reset={() => update({ ...config, ...defaultSystemConfig })} />
             <Divider />
+            <SettingItemFrame title="Function availability">
+                <Button variant="outlined" loading={recheck.isPending} onClick={() => recheck.mutate()}>
+                    Recheck functions
+                </Button>
+            </SettingItemFrame>
             <SettingItemFrame title="Overwrite" desc="Overwrite the output file if it already exists.">
                 <Switch
                     checked={config.overwrite}

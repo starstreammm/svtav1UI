@@ -107,10 +107,14 @@ export function TableListContainer({ children, ref }: { children: React.ReactNod
 
 
 
-export function GridContainer({ children, extend }: { children: React.ReactNode; extend?: boolean }) {
+export function GridContainer({ children, extend, colSpan = 6 }: {
+    children: React.ReactNode;
+    extend?: boolean;
+    colSpan?: number;
+}) {
     return (
         <TableRow sx={{ p: 0, m: 0 }}>
-            <TableCell colSpan={6} sx={{ p: 0, m: 0 }}>
+            <TableCell colSpan={colSpan} sx={{ p: 0, m: 0 }}>
                 <Collapse in={extend} timeout="auto" unmountOnExit>
                     <Grid container spacing={1} sx={{ m: 3 }}>
                         {children}

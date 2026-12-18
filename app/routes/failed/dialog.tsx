@@ -10,6 +10,7 @@ import {
     TableBody,
     TableRow,
     TableCell,
+    Typography,
 } from "@mui/material";
 import { clearFailedList } from "./function";
 
@@ -34,16 +35,40 @@ export function ClearConfirmDialog({ onClose }: { onClose: (cleared: boolean) =>
     );
 }
 
-export function ErrorDetailsDialog({ onClose, errors }: { onClose: () => void, errors: string[] }) {
+export function ErrorDetailsDialog({ onClose, errors, commands }: {
+    onClose: () => void;
+    errors: string[];
+    commands?: string;
+}) {
     return (
         <Dialog open onClose={onClose} maxWidth={false} fullWidth>
             <DialogTitle>Error Details</DialogTitle>
             <DialogContent>
+                {commands !== undefined && (
+                    <>
+                        <Typography variant="subtitle2">FFmpeg command</Typography>
+                        <Typography
+                            component="pre"
+                            variant="body2"
+                            sx={{
+                                mt: 1,
+                                mb: 2,
+                                p: 2,
+                                bgcolor: "action.hover",
+                                fontFamily: "monospace",
+                                whiteSpace: "pre-wrap",
+                                overflowWrap: "anywhere",
+                            }}
+                        >
+                            {commands || "No command was recorded."}
+                        </Typography>
+                    </>
+                )}
                 <TableContainer>
                     <Table stickyHeader>
                         <TableHead>
                             <TableRow>
-                                <TableCell>Index</TableCell>
+                                <TableCell>Attempt</TableCell>
                                 <TableCell sx={{ width: '100%' }}>Error Message</TableCell>
                             </TableRow>
                         </TableHead>
@@ -51,7 +76,9 @@ export function ErrorDetailsDialog({ onClose, errors }: { onClose: () => void, e
                             {errors.map((line, index) =>
                                 <TableRow key={index}>
                                     <TableCell>{index + 1}</TableCell>
-                                    <TableCell sx={{ width: '100%' }}>{line}</TableCell>
+                                    <TableCell sx={{ width: "100%", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                                        {line}
+                                    </TableCell>
                                 </TableRow>
                             )}
                         </TableBody>

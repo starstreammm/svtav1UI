@@ -9,10 +9,12 @@ interface FailedBase {
 
 export interface VideoFailed extends VideoTaskInfo, FailedBase {
     type: "video";
+    ffmpeg_commands: string;
 }
 
 export interface ImageFailed extends ImageTaskInfo, FailedBase {
     type: "image";
+    ffmpeg_commands: string;
 }
 
 export interface LLMFailed extends FailedBase {

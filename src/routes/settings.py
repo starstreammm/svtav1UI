@@ -1,10 +1,10 @@
-import shutil
 import json
 from fastapi import APIRouter
 
 from models import TranscodeSettings, VERSION, TranslatorSettings
 from utils.logger import LoggerBase as lg
 from utils.database import Database
+from utils.health import health
 
 
 class SettingsManager:
@@ -26,17 +26,9 @@ class SettingsManager:
             cls._translator = TranslatorSettings.model_validate(res)
 
         lg.debug(f"Transcode settings: {cls._general.model_dump()}")
-        lg.debug(f"Translator settings: {cls._translator.model_dump()}")
-
-    @classmethod
-    async def translator_check(cls) -> bool:
-        if not shutil.which("whisper-cli"):
-            return False
-        if cls._translator.asr_model is None or cls._translator.llm_key is None:
-            return False
-        if cls._translator.asr_model.suffix != ".bin":
-            return False
-        return True
+        lg.debug(
+            f"Translator settings: {cls._translator.model_dump(exclude={'llm_key'})}"
+        )
 
     @classmethod
     async def close(cls) -> None:
@@ -91,8 +83,12 @@ async def update_translator_settings(patch: TranslatorSettings):
     """
     Update the translator settings.
     """
-    SettingsManager._translator = patch
-    lg.debug(f"Updated translator settings: {SettingsManager._translator.model_dump()}")
+    if SettingsManager._translator != patch:
+        SettingsManager._translator = patch
+        health.refresh_translator(patch)
+        lg.debug(
+            f"Updated translator settings: {patch.model_dump(exclude={'llm_key'})}"
+        )
     return SettingsManager._translator
 
 
@@ -109,4 +105,4 @@ async def get_translator():
     """
     Check if the translator is available.
     """
-    return await SettingsManager.translator_check()
+    return health.status.translator is None

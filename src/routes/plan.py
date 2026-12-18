@@ -9,12 +9,17 @@ from utils.database import Database as db
 from utils.logger import LoggerBase as lg
 from utils.eta import ETA
 from utils.errors import task_files_available
+from utils.health import health
 
 
 class PlanTask(BaseModel):
     task: ApiWaiting
     duration: int  # estimated processing time in seconds
     value: int  # file size in bytes or estimated processing time in seconds
+
+
+def task_ready(task: ApiWaiting) -> bool:
+    return health.status.task_error(task) is None and task_files_available(task)
 
 
 class PlanUtils:
@@ -26,7 +31,7 @@ class PlanUtils:
             tasks: list[PlanTask] = []
             for row in db.fetchall("SELECT * FROM waiting ORDER BY sort, uid;"):
                 task = fetch_ApiWaiting(row)
-                if not task_files_available(task):
+                if not task_ready(task):
                     continue
                 eta = ETA.get_eta(task.eta)
                 if eta <= 0:
@@ -127,7 +132,7 @@ class PlanUtils:
 
             task = fetch_ApiWaiting(row)
 
-            if not task_files_available(task):
+            if not task_ready(task):
                 index += 1
                 continue
 

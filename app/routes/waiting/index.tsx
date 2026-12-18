@@ -10,6 +10,7 @@ import {
 } from '@mui/material';
 import BlurOnRoundedIcon from '@mui/icons-material/BlurOnRounded';
 import DeleteForeverRoundedIcon from '@mui/icons-material/DeleteForeverRounded';
+import EditRoundedIcon from '@mui/icons-material/EditRounded';
 import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded';
 import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded';
 import VerticalAlignTopRoundedIcon from '@mui/icons-material/VerticalAlignTopRounded';
@@ -25,6 +26,8 @@ import { EtaText, getEta } from "~/hooks/eta";
 import { NoContent } from "~/components/no_content";
 import { TableListContainer } from "~/components/frame";
 import { ImageWaitingDetails, VideoWaitingDetails } from "./details";
+import ImageInsert from "~/insert/image";
+import VideoInsert from "~/insert/video";
 import { deleteWaitingItem, fetchWaitingList, resortWaitingItem, type ApiSort, throttle } from "./function";
 import { formatBytes } from '~/components/task_info';
 
@@ -36,6 +39,7 @@ export default function Waiting() {
 
     const [totalEta, setTotalEta] = useState<number>(0);
     const [waitingInfo, setWaitingInfo] = useState<ApiWaiting[]>([]);
+    const [editing, setEditing] = useState<ApiWaiting | null>(null);
     const [extend, setExtend] = useState<number | null>(null);
 
     const resortTask = (oldIndex: number, newIndex: number) => {
@@ -62,10 +66,12 @@ export default function Waiting() {
             })
     }
 
-    const refreshList = throttle(() => {
-        fetchWaitingList()
-            .then((data) => setWaitingInfo(data))
-    }, 3000);
+    const refreshList = () => fetchWaitingList().then(setWaitingInfo);
+    const refreshOnHover = throttle(refreshList, 3000);
+    const onSaved = () => {
+        setEditing(null);
+        refreshList();
+    };
 
     useEffect(() => { refreshList(); }, []);
 
@@ -75,6 +81,12 @@ export default function Waiting() {
 
     return (
         <TableListContainer ref={tableRef}>
+            {editing?.type === "video" &&
+                <VideoInsert edit_task={editing} onClose={onSaved} onCancel={() => setEditing(null)} />
+            }
+            {editing?.type === "image" &&
+                <ImageInsert edit_task={editing} onClose={onSaved} onCancel={() => setEditing(null)} />
+            }
             <TableHead>
                 <TableRow>
                     <TableCell align='center' className="no-wrap">UID</TableCell>
@@ -111,7 +123,8 @@ export default function Waiting() {
                                 task={task}
                                 index={index}
                                 onClick={() => setExtend((prev) => (prev === task.uid ? null : task.uid))}
-                                onRefresh={refreshList}
+                                onRefresh={refreshOnHover}
+                                onEdit={() => setEditing(task)}
                                 onMoveTop={() => resortTask(index, 0)}
                                 onDelete={() => {
                                     deleteWaitingItem(task.uid)
@@ -134,11 +147,12 @@ export default function Waiting() {
 
 
 
-function SortableWaitingItem({ task, index, onClick, onRefresh, onMoveTop, onDelete, extend, setTotalEta }: {
+function SortableWaitingItem({ task, index, onClick, onRefresh, onEdit, onMoveTop, onDelete, extend, setTotalEta }: {
     task: ApiWaiting;
     index: number;
     onClick: () => void;
     onRefresh: () => void;
+    onEdit: () => void;
     onMoveTop: () => void;
     onDelete: () => void;
     extend?: boolean;
@@ -147,14 +161,19 @@ function SortableWaitingItem({ task, index, onClick, onRefresh, onMoveTop, onDel
     const { ref, handleRef } = useSortable({ id: task.uid || -1, index });
     const [eta, setEta] = useState<number>(-1);
 
-    const updateEta = (newEta: number) => {
-        setTotalEta((prev) => prev + newEta - Math.max(0, eta));
-        setEta(newEta);
-    };
+    useEffect(() => {
+        let active = true;
+        getEta(task.eta).then(value => {
+            if (active) setEta(value);
+        });
+        return () => { active = false; };
+    }, [task.eta]);
 
     useEffect(() => {
-        getEta(task).then((updateEta));
-    }, [task]);
+        if (eta <= 0) return;
+        setTotalEta(total => total + eta);
+        return () => setTotalEta(total => total - eta);
+    }, [eta, setTotalEta]);
 
     return (
         <TableRow ref={ref} hover onClick={onClick}>
@@ -191,6 +210,14 @@ function SortableWaitingItem({ task, index, onClick, onRefresh, onMoveTop, onDel
                     >
                         <DeleteForeverRoundedIcon />
                     </IconButton>
+                    <Tooltip title="Edit Task" placement="bottom">
+                        <IconButton aria-label="Edit task" onClick={(event) => {
+                            event.stopPropagation();
+                            onEdit();
+                        }}>
+                            <EditRoundedIcon />
+                        </IconButton>
+                    </Tooltip>
                     <Tooltip title="Move to Top" placement="bottom">
                         <IconButton
                             onMouseEnter={onRefresh}

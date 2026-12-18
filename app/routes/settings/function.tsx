@@ -1,3 +1,4 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { TranscodeSettings, TranslatorSettings } from "~/models/settings";
 import { api } from "~/hooks/api";
 import { getLocalStorage } from "~/hooks/storage";
@@ -19,7 +20,7 @@ export async function fetchTranscodeSettings(): Promise<TranscodeSettings> {
 }
 
 
-export async function fetchTranslatorSettings(): Promise<TranslatorSettings> {
+async function fetchTranslatorSettings(apiUrl: string): Promise<TranslatorSettings> {
     try {
         const res = await api.get(`${apiUrl}/settings/translator`).json<TranslatorSettings>()
         return res;
@@ -43,7 +44,7 @@ export async function updateTranscodeSettings(settings: TranscodeSettings): Prom
 }
 
 
-export async function updateTranslatorSettings(settings: TranslatorSettings): Promise<TranslatorSettings> {
+async function updateTranslatorSettings(apiUrl: string, settings: TranslatorSettings): Promise<TranslatorSettings> {
     try {
         const res = await api.post(`${apiUrl}/settings/translator`, { json: settings }).json<TranslatorSettings>()
         return res;
@@ -54,15 +55,29 @@ export async function updateTranslatorSettings(settings: TranslatorSettings): Pr
     }
 }
 
-export async function checkLLM() {
-    try {
-        const res = await api.get(`${apiUrl}/settings/check/translator`).json<boolean>();
-        return res;
-    }
-    catch (error) {
-        pushError(error, "Check LLM");
-        throw error;
-    }
+export function useTranslatorSettings() {
+    const url = getLocalStorage("apiUrl", "local");
+    const apiUrl = typeof url === "string" ? url : "";
+    const queryClient = useQueryClient();
+    const queryKey = ["translatorSettings", apiUrl];
+    const query = useQuery({
+        queryKey,
+        queryFn: () => fetchTranslatorSettings(apiUrl),
+        enabled: Boolean(apiUrl),
+        retry: false,
+    });
+    const save = useMutation({
+        mutationKey: queryKey,
+        scope: { id: `translatorSettings:${apiUrl}` },
+        mutationFn: (settings: TranslatorSettings) => updateTranslatorSettings(apiUrl, settings),
+        onSuccess: (settings) => queryClient.setQueryData(queryKey, settings),
+        onSettled: () => queryClient.invalidateQueries({ queryKey: ["health", apiUrl] }),
+    });
+    return {
+        config: save.isPending ? save.variables : query.data,
+        update: save.mutate,
+        isError: query.isError,
+    };
 }
 
 export async function fetchBackendVersion(): Promise<string> {

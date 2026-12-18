@@ -26,7 +26,9 @@ class _openai:
 
         if config.llm_key is None:
             raise ValueError("LLM key is not set.")
-        base_url, key, model = config.llm_key.split(";")
+        base_url, key, model = (part.strip() for part in config.llm_key.split(";"))
+        if not all((base_url, key, model)):
+            raise ValueError("Set the OpenAI base URL, API key and model.")
 
         self.config = config
         self.client = OpenAI(

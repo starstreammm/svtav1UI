@@ -33,6 +33,7 @@ def save_task_error(
     error: Exception | None = None,
     *,
     preserve_uid: bool = True,
+    ffmpeg_commands: list[str] | None = None,
 ) -> None:
     """Persist interrupted work, retry an error, or record an exhausted task.
 
@@ -42,6 +43,8 @@ def save_task_error(
     if error is not None:
         lg.error(f"Task {task.uid}: {error}")
         task.error.append(str(error))
+        if ffmpeg_commands:
+            task.ffmpeg_commands = "\n".join(ffmpeg_commands)
 
     if error is None or is_missing_file(error) or not task_files_available(task):
         task.settings.overwrite = True
@@ -52,13 +55,14 @@ def save_task_error(
     else:
         db.execute(
             """
-            INSERT INTO failed (input, output, args, settings, error, time)
-            VALUES (?, ?, ?, ?, ?, ?);
+            INSERT INTO failed (input, output, args, settings, error, ffmpeg_commands, time)
+            VALUES (?, ?, ?, ?, ?, ?, ?);
             """,
             json.dumps([file.model_dump(mode="json") for file in task.input]),
             str(task.output),
             task.args.model_dump_json(),
             task.settings.model_dump_json(),
             json.dumps(task.error, ensure_ascii=False),
+            task.ffmpeg_commands,
             datetime.now(timezone.utc).isoformat(),
         )

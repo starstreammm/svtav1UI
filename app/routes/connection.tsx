@@ -8,8 +8,6 @@ import {
 } from "@mui/material";
 
 import { useState, useEffect } from "react";
-import { useNavigate } from "react-router";
-
 import useLocalStorage from "../hooks/storage";
 import { api } from "../hooks/api";
 import { pushError, setOpenMsg } from "../components/error_popout";
@@ -22,8 +20,7 @@ interface UrlProps {
 
 
 export default function Connection() {
-    const [apiUrl, setApiUrl] = useLocalStorage("apiUrl", "", "local");
-    const navigate = useNavigate();
+    const [apiUrl] = useLocalStorage("apiUrl", "", "local");
     const [urlProps, setUrlProps] = useState<UrlProps>({
         protocol: "http",
         host: "localhost",
@@ -34,8 +31,9 @@ export default function Connection() {
     const checkConnection = (url: string) => {
         api.get(`${url}/health`)
             .then(() => {
-                setApiUrl(url);
-                navigate("/waiting");
+                // Reload so every task action and its health check use the selected backend.
+                localStorage.setItem("apiUrl", JSON.stringify(url));
+                window.location.assign("/waiting");
             })
             .catch((error) => {
                 pushError(error, "Failed to connect to API");

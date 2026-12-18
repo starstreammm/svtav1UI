@@ -1,35 +1,30 @@
 import { Box, Divider, Tooltip, Typography, Collapse, Switch } from '@mui/material';
 import AdjustRoundedIcon from '@mui/icons-material/AdjustRounded';
-import { useState, useEffect } from "react";
 
-import type { TranslatorSettings } from "~/models/settings";
+import { useFunctionHealth } from "~/hooks/health";
 import { SettingItemFrame, SettingTitleFrame } from "~/routes/settings/components/frame";
 import { SettingSlider } from "~/routes/settings/components/slider";
 import PathSelector from "~/components/pathselector";
-import { fetchTranslatorSettings, updateTranslatorSettings, checkLLM } from "./function";
+import { useTranslatorSettings } from "./function";
 import { defaultWhisperConfig } from './default';
 
 
 
 export default function WhisperSettingPage() {
-    const [config, setConfig] = useState<TranslatorSettings>(defaultWhisperConfig as TranslatorSettings);
-    const [state, setState] = useState<boolean>(false);
-
-    const check = () => { checkLLM().then(data => setState(data)); }
-    const fetch = () => { fetchTranslatorSettings().then(data => setConfig(data)); }
-    const update = (s: TranslatorSettings) => { updateTranslatorSettings(s).then(data => setConfig(data)); }
-
-    useEffect(() => { fetch(); check(); }, []);
-    useEffect(() => { check(); }, [config]);
+    const { config, update, isError } = useTranslatorSettings();
+    const { translator } = useFunctionHealth();
+    if (!config) {
+        return <Typography>{isError ? "Translator settings unavailable." : "Loading settings…"}</Typography>;
+    }
 
     return (
         <Box sx={{ display: "flex", flexDirection: "column", width: "100%", px: 3 }}>
             <SettingTitleFrame title="Whisper Settings" reset={() => update({ ...config, ...defaultWhisperConfig })}>
-                <Tooltip title={"The status of the translator service"} placement="top">
+                <Tooltip title={translator ?? "Whisper and LLM are ready"} placement="top">
                     <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                        <AdjustRoundedIcon sx={{ color: state ? "success.main" : "error.main" }} />
+                        <AdjustRoundedIcon sx={{ color: translator === null ? "success.main" : "error.main" }} />
                         <Typography variant="body1">
-                            State
+                            {translator ?? "Ready"}
                         </Typography>
                     </Box>
                 </Tooltip>

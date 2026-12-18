@@ -21,6 +21,7 @@ import { useNavigate } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 
 import { api } from "../hooks/api";
+import { useHealthQuery } from "../hooks/health";
 import { setOpenMsg, pushError } from "../components/error_popout";
 import DisconnectBackdrop from "./disconnect_backdrop";
 import useLocalStorage, { getLocalStorage } from "../hooks/storage";
@@ -38,20 +39,18 @@ export default function AppBarComponent() {
     >("theme-mode", "system", "local");
 
     const [planOpen, setPlanOpen] = useState(false);
-    const [apiConnect, setApiConnect] = useState<boolean>(false);
+    const health = useHealthQuery();
+    const apiConnect = health.isSuccess;
     const [status, setStatus] = useState<boolean>(true);
 
+    useEffect(() => {
+        setOpenMsg(apiConnect);
+    }, [apiConnect]);
+
     useQuery({
-        queryKey: ["health"],
+        queryKey: ["taskStatus", apiUrl],
+        enabled: apiConnect,
         queryFn: async () => {
-            try {
-                await api.get(`${apiUrl}/health`);
-                setApiConnect(true);
-                setOpenMsg(true);
-            } catch {
-                setApiConnect(false);
-                setOpenMsg(false);
-            }
             try {
                 const res = await api
                     .get(`${apiUrl}/task/status`)

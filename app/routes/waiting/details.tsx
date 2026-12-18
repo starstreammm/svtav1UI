@@ -1,15 +1,15 @@
 import { Typography } from "@mui/material";
 
-import type { ImageWaiting, VideoWaiting } from "~/models/waiting";
+import type { ImageTaskInfo, VideoTaskInfo } from "~/models/task";
 import { ImageArgsComponent, ImageInfoComponent, VideoArgsComponent, VideoInfoComponent } from "~/components/task_info";
 import { GridContainer, GridColumn } from "~/components/frame";
 
 
 
 
-export function ImageWaitingDetails({ task, extend }: { task: ImageWaiting; extend?: boolean }) {
+export function ImageWaitingDetails({ task, ...grid }: { task: ImageTaskInfo; extend?: boolean; colSpan?: number }) {
     return (
-        <GridContainer extend={extend}>
+        <GridContainer {...grid}>
             <GridColumn title="Input Details" size={8}>
                 {task.input.map((file, index) => (
                     <ImageInfoComponent
@@ -36,9 +36,9 @@ export function ImageWaitingDetails({ task, extend }: { task: ImageWaiting; exte
     );
 }
 
-export function VideoWaitingDetails({ task, extend }: { task: VideoWaiting; extend?: boolean }) {
+export function VideoWaitingDetails({ task, ...grid }: { task: VideoTaskInfo; extend?: boolean; colSpan?: number }) {
     return (
-        <GridContainer extend={extend}>
+        <GridContainer {...grid}>
             <GridColumn title="Input Details" size={4}>
                 {task.input.map((video, index) => (
                     <VideoInfoComponent

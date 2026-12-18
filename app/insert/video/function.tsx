@@ -2,16 +2,25 @@ import type { VideoInfo, VideoTaskInfo, VideoTranscodeArgs } from "~/models/task
 import type { VideoResponse } from "../models";
 import { getLocalStorage } from "~/hooks/storage";
 import { api } from "~/hooks/api";
+import type { FunctionHealth } from "~/hooks/health";
 import { pushError } from "~/components/error_popout";
 
 const apiUrl = getLocalStorage("apiUrl", "local");
 
 
-export async function submitTask(task: VideoTaskInfo, priority: boolean) {
+export function videoTaskLock(health: FunctionHealth, args: VideoTranscodeArgs[]) {
+    if (args.some(task => task.video_br <= 0 && !task.subtitle)) {
+        return "Select a subtitle language or enable video encoding.";
+    }
+    if (args.some(task => task.video_br > 0) && health.video) return health.video;
+    return health.ffmpeg ?? (args.some(task => task.subtitle || task.tran) ? health.translator : null);
+}
+
+export async function submitTask(task: VideoTaskInfo, priority: boolean, update?: number) {
     try {
         await api.post(`${apiUrl}/task/submit`, {
             json: task,
-            searchParams: { priority: priority },
+            searchParams: { priority, update },
             timeout: 1 * 60 * 1000, // 1 minutes
         });
     }

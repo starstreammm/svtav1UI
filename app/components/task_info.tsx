@@ -1,7 +1,7 @@
 import { Box, Typography, type TypographyVariant } from "@mui/material";
 
 import type { VideoInfo, VideoTranscodeArgs, ImageInfo, ImageTranscodeArgs } from "~/models/task";
-import { Rotate } from "~/models/const";
+import { Language, Rotate } from "~/models/const";
 import type { TranscodeSettings } from "~/models/settings";
 
 
@@ -81,9 +81,12 @@ export function VideoArgsComponent({ size, task }: {
             ["Pixel Format", task.pix_fmt],
             ["SAR Fix", task.sar_fix === "" ? "N/A" : task.sar_fix],
             ["Zscale", task.zscale],
-            ["Rotate", task.rotate ? Rotate[task.rotate] : "N/A"],
+            ["Rotate", typeof task.rotate === "number" ? Rotate[task.rotate] : "N/A"],
             ["Trim Start", `${task.trim_start} sec`],
             ["Trim End", `${task.trim_end} sec`],
+            ["Subtitle", task.subtitle ? Language[task.subtitle] : "None"],
+            ["Translate", task.tran ? Language[task.tran] : "None"],
+            ["Translate Immediately", task.tran_inmediate ? "On" : "Off"],
         ]} />
     );
 }
@@ -127,7 +130,7 @@ export function ImageInfoComponent({ image, index, hideOutput }: {
                 ),
                 ...(hideOutput
                     ? []
-                    : [["Rotate", image.rotate ? Rotate[image.rotate] : "N/A"] as [string, string]]
+                    : [["Rotate", typeof image.rotate === "number" ? Rotate[image.rotate] : "N/A"] as [string, string]]
                 ),
             ]} />
         </>

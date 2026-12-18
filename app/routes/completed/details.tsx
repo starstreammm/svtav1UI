@@ -1,6 +1,7 @@
 import { Typography } from "@mui/material";
 import { Fragment } from "react";
-import type { ImageCompleted, VideoCompleted, LLMCompleted } from "~/models/completed";
+import type { ImageCompleted, VideoCompleted } from "~/models/completed";
+import type { LLMTaskInfo } from "~/models/task";
 import { TaskInfoItemBase, ImageArgsComponent, ImageInfoComponent, VideoArgsComponent, VideoInfoComponent } from "~/components/task_info";
 import { GridContainer, GridColumn } from "~/components/frame";
 
@@ -64,10 +65,10 @@ export function VideoCompletedDetails({ task, extend }: { task: VideoCompleted; 
 }
 
 
-export function LLMCompletedDetails({ task, extend }: { task: LLMCompleted; extend?: boolean }) {
+export function LLMCompletedDetails({ task, ...grid }: { task: LLMTaskInfo; extend?: boolean; colSpan?: number }) {
     return (
 
-        <GridContainer extend={extend}>
+        <GridContainer {...grid}>
             <GridColumn title="Input & Output" size={8}>
                 {[
                     ["Input", task.input],

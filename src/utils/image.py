@@ -217,7 +217,17 @@ class Image:
             task.eta.pixel_count = [file.width * file.height for file in task.input]
             message = "\n".join(f"{e.path.name}: {e.error}" for e in errors)
             error = FileNotFoundError(message) if missing else RuntimeError(message)
-            save_task_error(task, error, preserve_uid=missing or not self.missing_files)
+            failed_paths = {file.path for file in task.input}
+            save_task_error(
+                task,
+                error,
+                preserve_uid=missing or not self.missing_files,
+                ffmpeg_commands=[
+                    worker.command
+                    for worker in self.workers
+                    if worker.file.path in failed_paths and worker.command is not None
+                ],
+            )
 
 
 class _ImageWorker:
@@ -233,6 +243,7 @@ class _ImageWorker:
         self.args = args
         self.file = file
         self.overwrite = overwrite
+        self.command: str | None = None
         self.worker = asyncio.create_task(self._worker())
         self.proc: asyncio.subprocess.Process | None = None
         self.psutil_proc: psutil.Process | None = None
@@ -275,11 +286,14 @@ class _ImageWorker:
                 )
             if self.output.exists() and not self.overwrite:
                 raise FileExistsError(f"Output file {self.output} already exists.")
+            command = self._command()
             self.proc = await asyncio.create_subprocess_exec(
-                *self._command(),
+                *command,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE,
             )
+            self.command = shlex.join(command)
+            lg.debug(f"Initialized Image task: {self.command}")
             self.psutil_proc = psutil.Process(self.proc.pid)
             _, stderr = await self.proc.communicate()
             stderr = stderr.decode(errors="ignore") if stderr else None
@@ -324,7 +338,7 @@ class _ImageWorker:
             filters.append("pad=ceil(iw/2)*2:ceil(ih/2)*2")
 
         # rotate
-        if self.file.rotate:
+        if self.file.rotate is not None:
             if self.file.rotate in range(0, 4):
                 filters.append(f"transpose={self.file.rotate}")
             elif self.file.rotate == 4:
@@ -361,5 +375,4 @@ class _ImageWorker:
             str(self.output.resolve()),
         ]
 
-        lg.debug(f"Initialized Image task: {' '.join(shlex.quote(arg) for arg in cmd)}")
         return cmd

@@ -12,33 +12,32 @@ import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded';
 import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded';
 import ReplayRoundedIcon from '@mui/icons-material/ReplayRounded';
 
-import { useState, useEffect, type SetStateAction, type Dispatch } from "react";
+import { useState, type SetStateAction, type Dispatch } from "react";
 
 import type { TranscodeSettings } from "~/models/settings";
-import type { VideoResponse, VideoInsertConfig } from "../models";
+import type { VideoTranscodeArgs } from "~/models/task";
+import type { VideoInsertConfig } from "../models";
 
 import { SettingItemFrame } from "~/routes/settings/components/frame";
 import { SettingSlider } from "~/routes/settings/components/slider";
-import { checkLLM, fetchTranscodeSettings } from "~/routes/settings/function";
+import { fetchTranscodeSettings } from "~/routes/settings/function";
+import { useFunctionHealth } from "~/hooks/health";
 import { NobarOverflow } from "~/components/frame";
 import { RotateSelector, OrgLangSelector, DestLangSelector } from "~/components/select";
 
 const silderWidth = 188;
 
 
-export default function SettingsPanel({ settings, setSettings, setFiles, config, setConfig }: {
+export default function SettingsPanel({ settings, setSettings, updateArgs, config, setConfig }: {
     settings: TranscodeSettings;
     setSettings: Dispatch<SetStateAction<TranscodeSettings>>;
     config: VideoInsertConfig;
     setConfig: Dispatch<SetStateAction<VideoInsertConfig>>;
-    setFiles: Dispatch<SetStateAction<VideoResponse[]>>;
+    updateArgs: (update: (args: VideoTranscodeArgs) => VideoTranscodeArgs) => void;
 }) {
     const [extend, setExtend] = useState(false);
-    const [LLMAvailable, setLLMAvailable] = useState(false);
-
-    useEffect(() => {
-        checkLLM().then((res) => setLLMAvailable(res));
-    }, []);
+    const health = useFunctionHealth();
+    const subtitleLock = health.ffmpeg ?? health.translator;
 
 
     return (
@@ -63,7 +62,7 @@ export default function SettingsPanel({ settings, setSettings, setFiles, config,
             <Divider sx={{ mt: 3, mb: 1 }} />
             <NobarOverflow>
                 {!config.only_subtitle && <>
-                    <SettingItemFrame title="Priority" desc="Insert task(s) at the front of the queue.">
+                    <SettingItemFrame title="Priority" desc="Place the task at the front of the queue.">
                         <Switch
                             checked={config.priority ?? false}
                             onChange={(e) => setConfig({ ...config, priority: e.target.checked })}
@@ -85,12 +84,10 @@ export default function SettingsPanel({ settings, setSettings, setFiles, config,
                         <RotateSelector
                             value={config.rotate ?? null}
                             onChange={(value) => {
-                                setFiles((prev) => prev.map((file) => {
-                                    if ((file.args.rotate ?? null) !== (config.rotate ?? null))
-                                        return file;
-                                    else
-                                        return { info: file.info, args: { ...file.args, rotate: value } };
-                                }))
+                                updateArgs(args => args.rotate === (config.rotate ?? null)
+                                    ? { ...args, rotate: value }
+                                    : args
+                                );
                                 setConfig({ ...config, rotate: value });
                             }}
                         />
@@ -119,7 +116,7 @@ export default function SettingsPanel({ settings, setSettings, setFiles, config,
                         />
                     </SettingItemFrame>
                 </>}
-                <Tooltip title={LLMAvailable ? "" : "LLM is not available, please check the LLM settings."}>
+                <Tooltip title={subtitleLock ?? ""}>
                     <Box
                         sx={{
                             display: "flex",
@@ -132,13 +129,18 @@ export default function SettingsPanel({ settings, setSettings, setFiles, config,
                             Generate Subtitles
                         </Typography>
                         <Switch
-                            disabled={!LLMAvailable}
-                            checked={config.subtitle ? true : false}
+                            disabled={config.subtitle === undefined ? subtitleLock !== null : health.video !== null}
+                            checked={config.subtitle !== undefined}
                             onChange={(e) => {
+                                if (!e.target.checked)
+                                    updateArgs(args => ({ ...args, subtitle: null, tran: null, tran_inmediate: false }));
                                 setConfig({
                                     ...config,
                                     subtitle: e.target.checked ? null : undefined,
-                                    only_subtitle: false,
+                                    tran: null,
+                                    tran_inmediate: false,
+                                    only_subtitle: health.video !== null,
+                                    allow_av1: config.allow_av1 || health.video !== null,
                                 });
                             }}
                         />
@@ -148,29 +150,37 @@ export default function SettingsPanel({ settings, setSettings, setFiles, config,
                     <Box sx={{ display: "flex", flexDirection: "column", width: "100%" }}>
                         <SettingItemFrame title="Original Language" desc="Language of the original audio track.">
                             <OrgLangSelector
+                                clearOnly={subtitleLock !== null}
                                 value={config.subtitle}
                                 onChange={(value) => {
-                                    setFiles((prev) => prev.map((file) => {
-                                        if ((file.args.subtitle ?? null) !== (config.subtitle ?? null))
-                                            return file;
-                                        else
-                                            return { info: file.info, args: { ...file.args, subtitle: value } };
-                                    }))
-                                    setConfig({ ...config, subtitle: value });
+                                    updateArgs(args => args.subtitle === (config.subtitle ?? null)
+                                        ? {
+                                            ...args,
+                                            subtitle: value,
+                                            tran: value ? args.tran : null,
+                                            tran_inmediate: value ? args.tran_inmediate : false,
+                                        }
+                                        : args
+                                    );
+                                    setConfig({
+                                        ...config,
+                                        subtitle: value,
+                                        tran: value ? config.tran : null,
+                                        tran_inmediate: value ? config.tran_inmediate : false,
+                                    });
                                 }}
                             />
                         </SettingItemFrame>
                         <SettingItemFrame title="Translate Subtitles" desc="Translate the generated subtitles to another language.">
                             <DestLangSelector
+                                clearOnly={subtitleLock !== null}
                                 org={config.subtitle}
                                 value={config.tran}
                                 onChange={(value) => {
-                                    setFiles((prev) => prev.map((file) => {
-                                        if ((file.args.tran ?? null) !== (config.tran ?? null))
-                                            return file;
-                                        else
-                                            return { info: file.info, args: { ...file.args, tran: value } };
-                                    }))
+                                    updateArgs(args => args.tran === (config.tran ?? null)
+                                        ? { ...args, tran: value }
+                                        : args
+                                    );
                                     setConfig({ ...config, tran: value });
                                 }}
                             />
@@ -178,13 +188,26 @@ export default function SettingsPanel({ settings, setSettings, setFiles, config,
                         <SettingItemFrame title="Generate Subtitles Only" desc="Only generate subtitles without transcoding the video.">
                             <Switch
                                 checked={config.only_subtitle ?? false}
-                                onChange={(e) => setConfig({ ...config, only_subtitle: e.target.checked })}
+                                disabled={config.only_subtitle ? health.video !== null : subtitleLock !== null}
+                                onChange={(e) => setConfig({
+                                    ...config,
+                                    only_subtitle: e.target.checked,
+                                    allow_av1: config.allow_av1 || e.target.checked,
+                                })}
                             />
                         </SettingItemFrame>
                         <SettingItemFrame title="Translate Immediately" desc="Translate the subtitles immediately after the transcoding. This may increase the processing time.">
                             <Switch
                                 checked={config.tran_inmediate ?? false}
-                                onChange={(e) => setConfig({ ...config, tran_inmediate: e.target.checked })}
+                                disabled={subtitleLock !== null}
+                                onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    updateArgs(args => args.tran_inmediate === config.tran_inmediate
+                                        ? { ...args, tran_inmediate: checked }
+                                        : args
+                                    );
+                                    setConfig({ ...config, tran_inmediate: checked });
+                                }}
                             />
                         </SettingItemFrame>
                     </Box>
@@ -234,7 +257,7 @@ export default function SettingsPanel({ settings, setSettings, setFiles, config,
                                 value={settings.lookahead}
                                 onChange={(v) => setSettings({ ...settings, lookahead: v })}
                                 min={0}
-                                max={240}
+                                max={120}
                                 step={1}
                                 field={true}
                                 maxWidth={"calc(100% - 91px)"}
@@ -254,6 +277,17 @@ export default function SettingsPanel({ settings, setSettings, setFiles, config,
                             <SettingSlider
                                 value={settings.undershoot_pct}
                                 onChange={(v) => setSettings({ ...settings, undershoot_pct: v })}
+                                min={0}
+                                max={100}
+                                step={1}
+                                field={true}
+                                maxWidth={"calc(100% - 91px)"}
+                            />
+                        </SettingItemLineFrame>
+                        <SettingItemLineFrame title="minsection_pct">
+                            <SettingSlider
+                                value={settings.minsection_pct}
+                                onChange={(v) => setSettings({ ...settings, minsection_pct: v })}
                                 min={0}
                                 max={100}
                                 step={1}

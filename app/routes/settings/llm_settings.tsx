@@ -9,47 +9,70 @@ import {
     InputLabel,
     TextField,
 } from '@mui/material';
+import { useState } from "react";
 import AdjustRoundedIcon from '@mui/icons-material/AdjustRounded';
-import { useState, useEffect } from "react";
 
-import type { TranslatorSettings } from "~/models/settings";
+import { useFunctionHealth } from "~/hooks/health";
 import { SettingItemFrame, SettingTitleFrame } from "~/routes/settings/components/frame";
 import { SettingSlider } from "~/routes/settings/components/slider";
 import PathSelector from "~/components/pathselector";
-import { fetchTranslatorSettings, updateTranslatorSettings, checkLLM } from "./function";
+import { useTranslatorSettings } from "./function";
 import { defaultLLMConfig } from "./default";
 
-function split_llm_key(current: string) {
-    const parts = current.split(";");
-    while (parts.length < 3) {
-        parts.push("");
-    }
-    return [parts[0], parts[1], parts[2]] as const;
+function OpenAIConnectionFields({ value, onSave }: { value: string, onSave: (value: string) => void }) {
+    const [draft, setDraft] = useState(() => value.split(";").map(part => part.trim()));
+    return (
+        <Box
+            sx={{ display: "flex", gap: 3 }}
+            onBlur={(event) => {
+                if (event.currentTarget.contains(event.relatedTarget)) return;
+                const connection = draft.join(";");
+                if (connection !== value) onSave(connection);
+            }}
+        >
+            {["Base URL", "API Key", "Model"].map((label, index) => (
+                <TextField
+                    key={label}
+                    label={label}
+                    type={label === "API Key" ? "password" : "text"}
+                    value={draft[index] ?? ""}
+                    onChange={(event) => {
+                        const next = [...draft];
+                        next[index] = event.target.value;
+                        setDraft(next);
+                    }}
+                    onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            (event.target as HTMLInputElement).blur();
+                        }
+                    }}
+                    sx={{ width: 188 }}
+                />
+            ))}
+        </Box>
+    );
 }
 
 
 export function LLMSettingPage({ embedded = false }: { embedded?: boolean }) {
-    // @ts-expect-error
-    const [config, setConfig] = useState<TranslatorSettings>(defaultLLMConfig as TranslatorSettings);
-    const [state, setState] = useState<boolean>(false);
-
-    const check = () => { checkLLM().then(data => { setState(data); }) }
-    const fetch = () => { fetchTranslatorSettings().then(data => setConfig(data)) }
-    const update = (s: TranslatorSettings) => { updateTranslatorSettings(s).then(data => setConfig(data)) }
-
-    useEffect(() => { fetch(); check(); }, []);
-    useEffect(() => { check(); }, [config.llm_key]);
+    const { config, update, isError } = useTranslatorSettings();
+    const { translator } = useFunctionHealth();
+    if (!config) {
+        return <Typography>{isError ? "Translator settings unavailable." : "Loading settings…"}</Typography>;
+    }
 
     return (
         <Box sx={{ display: "flex", flexDirection: "column", width: "100%", px: 3 }}>
             {!embedded &&
                 <>
                     <SettingTitleFrame title="LLM Settings" reset={() => update({ ...config, ...defaultLLMConfig })}>
-                        <Tooltip title={"The status of the translator service"} placement="top">
+                        <Tooltip title={translator ?? "Whisper and LLM are ready"} placement="top">
                             <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                                <AdjustRoundedIcon sx={{ color: state ? "success.main" : "error.main" }} />
+                                <AdjustRoundedIcon sx={{ color: translator === null ? "success.main" : "error.main" }} />
                                 <Typography variant="body1">
-                                    State
+                                    {translator ?? "Ready"}
                                 </Typography>
                             </Box>
                         </Tooltip>
@@ -63,7 +86,7 @@ export function LLMSettingPage({ embedded = false }: { embedded?: boolean }) {
                     <Select
                         value={config.llm_type}
                         label="LLM Type"
-                        onChange={(e) => update({ ...config, llm_type: e.target.value as "openai-api" | "llama.cpp" | "mlx" })}
+                        onChange={(e) => update({ ...config, llm_key: null, llm_type: e.target.value as "openai-api" | "llama.cpp" | "mlx" })}
                         sx={{ width: 188 }}
                     >
                         <MenuItem value={"openai-api"}>OpenAI API</MenuItem>
@@ -75,29 +98,11 @@ export function LLMSettingPage({ embedded = false }: { embedded?: boolean }) {
             <SettingItemFrame title={config.llm_type === "openai-api" ? "OpenAI API Key" : "Model Path"}>
                 {config.llm_type === "openai-api"
                     ?
-                    <Box sx={{ display: "flex", flexDirection: "row", gap: 3 }}>
-                        <TextField
-                            label="Base URL"
-                            value={split_llm_key(config.llm_key || "")[0]}
-                            onChange={(e) => update({
-                                ...config, llm_key: `${e.target.value}; ${split_llm_key(config.llm_key || "")[1]
-                                    };${split_llm_key(config.llm_key || "")[2]} `
-                            })}
-                            sx={{ width: 188 }}
-                        />
-                        <TextField
-                            label="API Key"
-                            value={split_llm_key(config.llm_key || "")[1]}
-                            onChange={(e) => update({ ...config, llm_key: `${split_llm_key(config.llm_key || "")[0]};${e.target.value};${split_llm_key(config.llm_key || "")[2]} ` })}
-                            sx={{ width: 188 }}
-                        />
-                        <TextField
-                            label="Model"
-                            value={split_llm_key(config.llm_key || "")[2]}
-                            onChange={(e) => update({ ...config, llm_key: `${split_llm_key(config.llm_key || "")[0]};${split_llm_key(config.llm_key || "")[1]};${e.target.value} ` })}
-                            sx={{ width: 188 }}
-                        />
-                    </Box>
+                    <OpenAIConnectionFields
+                        key={config.llm_key ?? ""}
+                        value={config.llm_key ?? ""}
+                        onSave={value => update({ ...config, llm_key: value })}
+                    />
                     :
                     <Box sx={{ width: 513 }}>
                         <PathSelector
@@ -105,7 +110,8 @@ export function LLMSettingPage({ embedded = false }: { embedded?: boolean }) {
                             value={config.llm_key}
                             onClose={(value) => update({ ...config, llm_key: value })}
                             onEnter={(value) => update({ ...config, llm_key: value })}
-                            type="dir"
+                            type={config.llm_type === "llama.cpp" ? "file" : "dir"}
+                            filter="model"
                         />
                     </Box>
                 }

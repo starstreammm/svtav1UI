@@ -9,6 +9,8 @@ import {
 import { useEffect, useState } from 'react';
 
 import type { ApiFailed } from '~/models/failed';
+import { useFunctionHealth } from "~/hooks/health";
+import { videoTaskLock } from "~/insert/video/function";
 import { NoContent } from "~/components/no_content";
 import { TableListContainer } from "~/components/frame";
 import { fetchFailedTasks } from "./function";
@@ -16,6 +18,7 @@ import { ClearConfirmDialog } from "./dialog";
 import { VideoFailedItem, ImageFailedItem, LLMFailedItem } from "./item";
 
 export default function Failed() {
+    const health = useFunctionHealth();
     const [tasks, setTasks] = useState<ApiFailed[]>([]);
     const [clearOpen, setClearOpen] = useState(false);
 
@@ -52,18 +55,21 @@ export default function Failed() {
                     {tasks.map((task, index) => {
                         if (task.type === "video")
                             return <VideoFailedItem
+                                lock={videoTaskLock(health, [task.args])}
                                 key={task.uid}
                                 task={task}
                                 onDelete={() => setTasks(tasks.filter(t => t.uid !== task.uid))}
                             />;
                         if (task.type === "image")
                             return <ImageFailedItem
+                                lock={health.image}
                                 key={task.uid}
                                 task={task}
                                 onDelete={() => setTasks(tasks.filter(t => t.uid !== task.uid))}
                             />;
                         if (task.type === "llm")
                             return <LLMFailedItem
+                                lock={health.translator}
                                 key={task.uid}
                                 task={task}
                                 onDelete={() => setTasks(tasks.filter(t => t.uid !== task.uid))}

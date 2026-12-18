@@ -27,10 +27,11 @@ import {
 } from "react";
 
 import type { TranscodeSettings } from "~/models/settings";
-import type { VideoTranscodeArgs } from "~/models/task";
+import type { VideoTaskInfo, VideoTranscodeArgs } from "~/models/task";
 import type { VideoResponse, VideoInsertConfig } from "../models";
 import { Rotate, Language } from "~/models/const";
 import { EtaText, getEta } from "~/hooks/eta";
+import { useFunctionHealth } from "~/hooks/health";
 import useLocalStorage from "~/hooks/storage";
 import { TaskInfoItemBase } from "~/components/task_info";
 import { pushMsg } from "~/components/error_popout";
@@ -40,20 +41,27 @@ import { RotateSelector, OrgLangSelector, DestLangSelector } from "../../compone
 import { BatchRenameDialog, ResetDefaultNameDialog } from "../rename";
 
 
-export function SingleOutput({ files, setFiles, settings, config, ref }: {
+function useOutputDirectory(storageKey: string, retryOutput?: string) {
+    const directory = retryOutput?.slice(0, retryOutput.lastIndexOf("/") + 1);
+    return useLocalStorage(directory === undefined ? storageKey : null, directory ?? "local", "local");
+}
+
+export function SingleOutput({ files, setFiles, settings, config, retryTask, ref }: {
+    retryTask?: VideoTaskInfo;
     files: VideoResponse[];
     setFiles: Dispatch<SetStateAction<VideoResponse[]>>;
     settings: TranscodeSettings;
     config: VideoInsertConfig;
     ref: ForwardedRef<() => Record<string, string>>;
 }) {
-    const [output, setOutput] = useLocalStorage("outputPath", "local", "local");
+    const [output, setOutput] = useOutputDirectory("outputPath", retryTask?.output);
     const outputRefs = useRef<Record<string, OutputItemRef | null>>({});
     const [batchRename, setBatchRename] = useState(false);
     const [resetRename, setResetRename] = useState(false);
 
 
     useEffect(() => {
+        let active = true;
         Promise.allSettled(files
             .map((task) => {
                 if (task.eta === undefined)
@@ -84,13 +92,15 @@ export function SingleOutput({ files, setFiles, settings, config, ref }: {
                     return file;
             })
 
-            if (changed)
-                setFiles(newFiles);
-        })
+            if (active && changed)
+                setFiles(current => current === files ? newFiles : current);
+        });
+        return () => { active = false; };
     }, [files]);
 
 
     useEffect(() => {
+        let active = true;
         Promise.allSettled(files.map((task) => {
             return getEta({
                 input: [task.info],
@@ -99,8 +109,9 @@ export function SingleOutput({ files, setFiles, settings, config, ref }: {
                 settings,
             });
         })).then((results) => {
+            if (!active) return;
             setFiles((prev) => prev.map((file, index) => {
-                if (results[index].status === "fulfilled") {
+                if (results[index]?.status === "fulfilled" && file.args === files[index].args && file.info === files[index].info) {
                     return {
                         ...file,
                         eta: results[index].value
@@ -110,6 +121,7 @@ export function SingleOutput({ files, setFiles, settings, config, ref }: {
                     return file;
             }))
         });
+        return () => { active = false; };
     }, [settings]);
 
 
@@ -187,19 +199,12 @@ export function SingleOutput({ files, setFiles, settings, config, ref }: {
                             index={index}
                             file={file}
                             duration={file.info.duration}
-                            setArgs={(action) => {
-                                const newArgs =
-                                    typeof action === "function"
-                                        ? action(file.args)
-                                        : action;
-
-                                const newFiles = [...files];
-                                newFiles[index] = {
-                                    info: file.info,
-                                    args: newArgs,
-                                };
-                                setFiles(newFiles);
-                            }}
+                            setArgs={args => setFiles(prev => prev.map(item =>
+                                item.info === file.info ? { info: item.info, args } : item
+                            ))}
+                            retryOutput={retryTask?.input.length === 1 && retryTask.input[0].path === file.info.path
+                                ? retryTask.output
+                                : undefined}
                             settings={settings}
                             output={output}
                             eta={file.eta ?? -1}
@@ -215,14 +220,16 @@ export function SingleOutput({ files, setFiles, settings, config, ref }: {
 
 
 
-export function MultiOutput({ files, args, setArgs, settings, ref }: {
+export function MultiOutput({ files, args, setArgs, settings, onlySubtitle, retryOutput, ref }: {
+    retryOutput?: string;
+    onlySubtitle: boolean;
     files: VideoResponse[];
     args: VideoTranscodeArgs;
-    setArgs: Dispatch<SetStateAction<VideoTranscodeArgs>>;
+    setArgs: (args: VideoTranscodeArgs) => void;
     settings: TranscodeSettings;
     ref: ForwardedRef<() => Record<string, string>>;
 }) {
-    const [output, setOutput] = useLocalStorage("multi-outputPath", "local", "local");
+    const [output, setOutput] = useOutputDirectory("multi-outputPath", retryOutput);
     const [eta, setEta] = useState(-1);
     const outputRef = useRef<OutputItemRef>(null);
 
@@ -234,7 +241,6 @@ export function MultiOutput({ files, args, setArgs, settings, ref }: {
     });
 
     useEffect(() => {
-        if (!args || Object.keys(args).length === 0) return;
         getEta({
             input: files.map(f => f.info),
             output: "",
@@ -253,7 +259,8 @@ export function MultiOutput({ files, args, setArgs, settings, ref }: {
                 setArgs={setArgs}
                 settings={settings}
                 output={output}
-                onlySubtitle={false}
+                onlySubtitle={onlySubtitle}
+                retryOutput={retryOutput}
                 eta={eta}
                 ref={outputRef}
             />
@@ -294,11 +301,12 @@ interface OutputItemRef {
 }
 
 
-function OutputItem({ index, file, duration, setArgs, settings, output, eta, onlySubtitle, ref }: {
+function OutputItem({ index, file, duration, setArgs, settings, output, eta, onlySubtitle, retryOutput, ref }: {
+    retryOutput?: string;
     index: number;
     file: VideoResponse;
     duration: number;
-    setArgs: Dispatch<SetStateAction<VideoTranscodeArgs>>;
+    setArgs: (args: VideoTranscodeArgs) => void;
     settings: TranscodeSettings;
     output: string;
     eta: number;
@@ -311,7 +319,10 @@ function OutputItem({ index, file, duration, setArgs, settings, output, eta, onl
 
     const [rename, setRename] = useState(false);
     const [edit, setEdit] = useState(false);
-    const [name, setName] = useState(defaultName);
+    const savedName = retryOutput?.slice(retryOutput.lastIndexOf("/") + 1);
+    const extension = savedName === undefined ? ".mp4" : savedName.match(/\.[^./]+$/)?.[0] ?? "";
+    const [name, setName] = useState(savedName?.slice(0, savedName.length - extension.length) ?? defaultName);
+    const outputStem = `${output}${output && !output.endsWith("/") ? "/" : ""}${name}`;
 
 
     useImperativeHandle(ref, () => ({
@@ -328,7 +339,7 @@ function OutputItem({ index, file, duration, setArgs, settings, output, eta, onl
             setName(defaultName);
         },
         get: () => {
-            return `${output}${output.endsWith("/") ? "" : "/"}${name}.mp4`;
+            return `${outputStem}${extension}`;
         },
         getName: () => {
             return name;
@@ -380,7 +391,7 @@ function OutputItem({ index, file, duration, setArgs, settings, output, eta, onl
             </Box>
             {!onlySubtitle &&
                 <TaskInfoItemBase content={[
-                    ["Output Path", `${output}${output.endsWith("/") ? "" : "/"}${name}.mp4`],
+                    ["Output Path", `${outputStem}${extension}`],
                     ["Video Bitrate", `${(Math.min(file.args.video_br / 1000 / 1000, settings.max_bitrate_mb)).toFixed(2)} Mbps`],
                     ["Audio Bitrate", `${(file.args.audio_br / 1000).toFixed(2)} kbps`],
                     ["Pixel Format", file.args.pix_fmt],
@@ -396,13 +407,13 @@ function OutputItem({ index, file, duration, setArgs, settings, output, eta, onl
             ]} />
             {file.args.subtitle &&
                 <TaskInfoItemBase content={[
-                    ["Subtitle Path", `${output}${output.endsWith("/") ? "" : "/"}${name}.${file.args.subtitle}.srt`],
+                    ["Subtitle Path", `${outputStem}.${file.args.subtitle}.srt`],
                     ["Translate", file.args.tran ? Language[file.args.tran] : "None"],
                 ]} />
             }
             {file.args.tran &&
                 <TaskInfoItemBase content={[
-                    ["Translate Path", `${output}${output.endsWith("/") ? "" : "/"}${name}.${file.args.tran}.srt`],
+                    ["Translate Path", `${outputStem}.${file.args.tran}.srt`],
                     ["Translate Immediately", file.args.tran_inmediate ? "On" : "Off"],
                 ]} />
             }
@@ -480,6 +491,8 @@ function OutputEditDialog({ defaultArgs, duration, onClose }: {
     onClose: (newArgs: VideoTranscodeArgs | null) => void;
 }) {
     const [args, setArgs] = useState<VideoTranscodeArgs>(defaultArgs);
+    const health = useFunctionHealth();
+    const subtitleLock = health.ffmpeg ?? health.translator;
     const [trimStart, setTrimStart] = useState(String(defaultArgs.trim_start));
     const [trimEnd, setTrimEnd] = useState(String(defaultArgs.trim_end));
     const trimStartSeconds = Number(trimStart);
@@ -496,6 +509,9 @@ function OutputEditDialog({ defaultArgs, duration, onClose }: {
         !invalidTrimStart &&
         !invalidTrimEnd &&
         trimStartSeconds + trimEndSeconds >= duration;
+    const invalidEncoding = !args.pix_fmt.trim() || !args.zscale.trim() ||
+        !Number.isSafeInteger(args.video_br) || args.video_br < 0 ||
+        !Number.isSafeInteger(args.audio_br) || args.audio_br < 0;
 
 
     return (
@@ -553,14 +569,21 @@ function OutputEditDialog({ defaultArgs, duration, onClose }: {
                             />
                         </Box>
                     </ItemFrame>
-                    <ItemFrame title="Subtitle" desc="Whether to generate subtitle file.">
+                    <ItemFrame title="Subtitle" desc={subtitleLock ?? "Whether to generate subtitle file."}>
                         <OrgLangSelector
+                            clearOnly={subtitleLock !== null}
                             value={args.subtitle}
-                            onChange={(value) => setArgs((prev) => ({ ...prev, subtitle: value }))}
+                            onChange={(value) => setArgs(prev => ({
+                                ...prev,
+                                subtitle: value,
+                                tran: value ? prev.tran : null,
+                                tran_inmediate: value ? prev.tran_inmediate : false,
+                            }))}
                         />
                     </ItemFrame>
                     <ItemFrame title="Translate Subtitle" desc="Translate the generated subtitle to another language.">
                         <DestLangSelector
+                            clearOnly={subtitleLock !== null}
                             org={args.subtitle}
                             value={args.tran}
                             onChange={(value) => setArgs((prev) => ({ ...prev, tran: value }))}
@@ -568,10 +591,48 @@ function OutputEditDialog({ defaultArgs, duration, onClose }: {
                     </ItemFrame>
                     <ItemFrame title="Translate Immediately" desc="Translate the subtitles immediately after the transcoding. This may increase the processing time.">
                         <Switch
+                            disabled={subtitleLock !== null}
                             checked={args.tran_inmediate ?? false}
                             onChange={(e) => setArgs((prev) => ({ ...prev, tran_inmediate: e.target.checked }))}
                         />
                     </ItemFrame>
+                    <Divider />
+                    <Box sx={{ display: "flex", gap: 2 }}>
+                        {(["video_br", "audio_br"] as const).map(key => (
+                            <TextField
+                                key={key}
+                                label={key === "video_br" ? "Video bitrate (bps)" : "Audio bitrate (bps)"}
+                                type="number"
+                                size="small"
+                                fullWidth
+                                value={Number.isNaN(args[key]) ? "" : args[key]}
+                                slotProps={{ htmlInput: { min: 0, step: 1 } }}
+                                error={!Number.isSafeInteger(args[key]) || args[key] < 0}
+                                onChange={event => setArgs({ ...args, [key]: Number(event.target.value || NaN) })}
+                            />
+                        ))}
+                    </Box>
+                    <TextField
+                        label="Pixel Format"
+                        size="small"
+                        value={args.pix_fmt}
+                        error={!args.pix_fmt.trim()}
+                        onChange={event => setArgs({ ...args, pix_fmt: event.target.value })}
+                    />
+                    <TextField
+                        label="SAR Fix"
+                        size="small"
+                        value={args.sar_fix}
+                        onChange={event => setArgs({ ...args, sar_fix: event.target.value })}
+                    />
+                    <TextField
+                        label="Zscale"
+                        size="small"
+                        multiline
+                        value={args.zscale}
+                        error={!args.zscale.trim()}
+                        onChange={event => setArgs({ ...args, zscale: event.target.value })}
+                    />
                 </Box>
             </DialogContent>
             <DialogActions sx={{ pb: 3, pr: 3, gap: 1 }}>
@@ -585,7 +646,7 @@ function OutputEditDialog({ defaultArgs, duration, onClose }: {
                         trim_start: trimStartSeconds,
                         trim_end: trimEndSeconds,
                     })}
-                    disabled={invalidTrimStart || invalidTrimEnd || invalidDuration}
+                    disabled={invalidTrimStart || invalidTrimEnd || invalidDuration || invalidEncoding}
                 >
                     Edit
                 </Button>

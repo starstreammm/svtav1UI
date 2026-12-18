@@ -1,18 +1,24 @@
 import asyncio
 import json
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from datetime import datetime
 
 from models import *
-from utils import insert_waiting, fetch_ApiWaiting, fetch_task
+from utils import insert_waiting, fetch_ApiWaiting, fetch_task, waiting_values
 from utils.database import SORT_INCREMENT, Database as db
+from utils.health import health
 from utils.logger import LoggerBase as lg
 from utils.task_info import TaskInfo, BatchTaskInfo, VideoTaskSpwanResponse
 from utils.image import Image
 from utils.llm import LLM
 
 task_router = APIRouter(prefix="/task", tags=["task"])
+
+
+def require_available(error: str | None) -> None:
+    if error is not None:
+        raise HTTPException(status_code=503, detail=error)
 
 
 # Task spawn
@@ -25,6 +31,7 @@ async def spawn_task(
     if not path.is_file():
         raise FileNotFoundError(f"File {path} does not exist.")
 
+    require_available(health.status.ffmpeg)
     task = TaskInfo(path)
     await task.wait()
     return task.response_task()
@@ -46,6 +53,7 @@ async def spawn_batch_task(
     """
     Spawn a batch transcoding task for multiple videos or images.
     """
+    require_available(health.status.ffmpeg)
     info = BatchTaskInfo(path, type)
     task = asyncio.create_task(info.wait())
     while not task.done():
@@ -86,27 +94,65 @@ async def submit_task(
         False, description="Whether to add the task to the top of the waiting queue"
     ),
 ):
-    """
-    Submit a new transcoding task or update an existing one if uid is provided.
-    Only settings & output can be updated.
-    """
-    if update is not None:
-        db.execute(
-            "UPDATE waiting SET settings=?, output=? WHERE uid=?;",
-            task.settings.model_dump_json(),
-            str(task.output.resolve()),
-            update,
-        )
-    else:
+    """Submit a new task or edit a task still in the waiting queue."""
+    if not task.input:
+        raise HTTPException(422, "A task must include at least one file.")
+    require_available(health.status.task_error(task))
+    if update is None:
         lg.info(f"Insert Task: {task.model_dump(mode='json')}")
         insert_waiting(task, priority=priority)
+        return
+
+    row = db.fetchone("SELECT * FROM waiting WHERE uid=?;", update)
+    if row is None:
+        raise HTTPException(404, "This task is no longer waiting.")
+    current = fetch_task(row)
+    if type(current) is not type(task):
+        raise HTTPException(422, "Cannot change the task type.")
+    if isinstance(task, VideoTaskInfo):
+        if task.input != current.input:
+            raise HTTPException(422, "Cannot change the input videos.")
+        if task.output.resolve() in {file.path.resolve() for file in task.input}:
+            raise HTTPException(422, "Video output cannot overwrite an input.")
+    elif len({file.path for file in task.input}) != len(task.input):
+        raise HTTPException(422, "Each image may only be included once.")
+    elif not all(file.path.is_file() for file in task.input):
+        raise HTTPException(422, "One or more input files are missing.")
+
+    sort = (
+        db.fetchone("SELECT MIN(sort) FROM waiting;")[0] / 2
+        if priority
+        else row["sort"]
+    )
+    db.execute(
+        "UPDATE waiting SET eta=?, input=?, output=?, args=?, settings=?, sort=? WHERE uid=?;",
+        *waiting_values(task),
+        sort,
+        update,
+    )
 
 
 @task_router.post("/submit/llm", response_model=None)
-async def submit_llm_task(task: LLMTaskInfo):
-    """
-    Submit a new LLM task.
-    """
+async def submit_llm_task(task: LLMTaskInfo, update: int | None = None):
+    """Submit a translation or edit a waiting translation in place."""
+    require_available(health.status.translator)
+    if update is not None:
+        row = db.fetchone("SELECT * FROM llm_waiting WHERE uid=?;", update)
+        if row is None:
+            raise HTTPException(404, "This translation is no longer waiting.")
+        current = LLM.fetch_waiting(row)
+        if task.input != current.input:
+            raise HTTPException(422, "Cannot change the input subtitle file.")
+        if task.output.resolve() == current.input:
+            raise HTTPException(422, "Translation cannot overwrite its input.")
+        db.execute(
+            "UPDATE llm_waiting SET output=?, args=? WHERE uid=?;",
+            str(task.output.resolve()),
+            task.args.model_dump_json(),
+            update,
+        )
+        return
+
     lg.info(f"Insert LLM Task: {task.model_dump(mode='json')}")
     LLM.insert(task)
 
@@ -215,24 +261,18 @@ async def get_failed():
     for row in rows:
         if row["settings"]:
             task = fetch_task(row)
-            if isinstance(task, VideoTaskInfo):
-                tasks.append(
-                    VideoFailed(
-                        **task.model_dump(),
-                        uid=row["uid"],
-                        error=json.loads(row["error"]),
-                        time=datetime.fromisoformat(row["time"]),
-                    )
+            failed_type = (
+                VideoFailed if isinstance(task, VideoTaskInfo) else ImageFailed
+            )
+            tasks.append(
+                failed_type(
+                    **task.model_dump(),
+                    uid=row["uid"],
+                    error=json.loads(row["error"]),
+                    ffmpeg_commands=row["ffmpeg_commands"],
+                    time=datetime.fromisoformat(row["time"]),
                 )
-            else:
-                tasks.append(
-                    ImageFailed(
-                        **task.model_dump(),
-                        uid=row["uid"],
-                        error=json.loads(row["error"]),
-                        time=datetime.fromisoformat(row["time"]),
-                    )
-                )
+            )
 
         else:
             tasks.append(

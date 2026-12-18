@@ -47,11 +47,14 @@ class Audio:
         self = cls(task)
 
         # run command
+        command = self._command()
         self.proc = await asyncio.create_subprocess_exec(
-            *self._command(),
+            *command,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+        self.command = shlex.join(command)
+        lg.debug(f"Initialized Audio task: {self.command}")
         self.psutil_proc = psutil.Process(self.proc.pid)
         self.monitor = Monitor(proc=self.proc, decoder=self._decoder)
         return self
@@ -122,9 +125,6 @@ class Audio:
             str(self.output),
         ]
 
-        lg.debug(
-            f"Initialized Audio task: input: {self.inputs}; output: {self.output}; cmd: {' '.join(shlex.quote(arg) for arg in cmd)}"
-        )
         return cmd
 
     def _decoder(self, raw_line: str) -> None:

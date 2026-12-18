@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from models import *
 
@@ -16,6 +17,7 @@ TABLES = {
         "settings": "TEXT NOT NULL",
         "retry": "INTEGER NOT NULL DEFAULT 0",
         "error": "TEXT NOT NULL DEFAULT '[]'",
+        "ffmpeg_commands": "TEXT NOT NULL DEFAULT ''",
     },
     "llm_waiting": {
         "uid": "INTEGER PRIMARY KEY AUTOINCREMENT",
@@ -32,6 +34,7 @@ TABLES = {
         "args": "TEXT NOT NULL",
         "settings": "TEXT",
         "error": "TEXT NOT NULL",
+        "ffmpeg_commands": "TEXT NOT NULL DEFAULT ''",
         "time": "TEXT NOT NULL",
     },
     "completed": {
@@ -90,14 +93,31 @@ class Database:
                     f"CREATE TABLE {table_name} ({', '.join(f'{name} {col_type}' for name, col_type in columns.items())});"
                 )
 
-        # Preserve retry history when upgrading an existing translation queue.
-        columns = {
-            row["name"] for row in cls.fetchall("PRAGMA table_info(llm_waiting);")
-        }
-        for name in ("retry", "error"):
-            if name not in columns:
-                cls.execute(
-                    f"ALTER TABLE llm_waiting ADD COLUMN {name} {TABLES['llm_waiting'][name]};"
+        # Upgrade existing queues without losing their history.
+        for table, additions in (
+            ("llm_waiting", ("retry", "error")),
+            ("waiting", ("ffmpeg_commands",)),
+            ("failed", ("ffmpeg_commands",)),
+        ):
+            columns = {
+                row["name"] for row in cls.fetchall(f"PRAGMA table_info({table});")
+            }
+            for name in additions:
+                if name not in columns:
+                    cls.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {name} {TABLES[table][name]};"
+                    )
+
+        # Old queues stored command lists keyed by attempt number.
+        for table in ("waiting", "failed"):
+            for row in cls.fetchall(
+                f"SELECT uid, ffmpeg_commands FROM {table} WHERE ffmpeg_commands LIKE '{{%';"
+            ):
+                attempts = json.loads(row["ffmpeg_commands"])
+                commands = attempts[max(attempts, key=int)] if attempts else []
+                cls._cursor.execute(
+                    f"UPDATE {table} SET ffmpeg_commands=? WHERE uid=?;",
+                    ("\n".join(commands), row["uid"]),
                 )
 
         # Rerank waiting tasks based on sort value

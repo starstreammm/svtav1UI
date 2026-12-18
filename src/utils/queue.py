@@ -7,6 +7,7 @@ from datetime import datetime, timezone, timedelta
 from models import *
 from utils.database import Database as db
 from utils.errors import is_missing_file, save_task_error
+from utils.health import health
 from utils.logger import LoggerBase as lg
 from utils.video import Video
 from utils.llm import LLM
@@ -93,10 +94,9 @@ class Queue:
             # Get Task
             task = await self._preprocess()
             if task is None:
-                if await SettingsManager.translator_check():
-                    while await self._llm_task():
-                        pass
-                    self.running = None
+                while health.status.translator is None and await self._llm_task():
+                    pass
+                self.running = None
 
                 # Continue to next iteration
                 await asyncio.sleep(3)
@@ -117,7 +117,7 @@ class Queue:
                     if task.args.tran is not None:
                         if (
                             task.args.tran_inmediate
-                            and await SettingsManager.translator_check()
+                            and health.status.translator is None
                         ):
                             await self._llm_task(task)
                             self.running = None
@@ -165,7 +165,10 @@ class Queue:
 
         while True:
             try:
-                if not isinstance(self.running, LLM):
+                if (
+                    not isinstance(self.running, LLM)
+                    or self.running.config is not SettingsManager._translator
+                ):
                     self.running = LLM(SettingsManager._translator)
                 await self.running.run(task)
             except asyncio.CancelledError:
@@ -175,7 +178,8 @@ class Queue:
                 lg.exception(f"LLM task failed: {task.output} {error}")
                 task.error.append(str(error))
                 if (
-                    is_missing_file(error)
+                    health.status.translator is not None
+                    or is_missing_file(error)
                     or not task.input.is_file()
                     or not task.output.parent.is_dir()
                 ):
@@ -184,7 +188,10 @@ class Queue:
                     return False
                 if task.retry >= SettingsManager._general.retry:
                     db.execute(
-                        "INSERT INTO failed (input, output, args, error, time) VALUES (?, ?, ?, ?, ?);",
+                        """
+                        INSERT INTO failed (input, output, args, error, time, ffmpeg_commands)
+                        VALUES (?, ?, ?, ?, ?, '');
+                        """,
                         str(task.input.resolve()),
                         str(task.output.resolve()),
                         task.args.model_dump_json(),

@@ -3,7 +3,7 @@ import { useState, useEffect } from "react";
 
 type StorageType = "local" | "session";
 
-export default function useLocalStorage<T>(key: string, defaultValue: T, type: StorageType) {
+export default function useLocalStorage<T>(key: string | null, defaultValue: T, type: StorageType) {
     const isBrowser = typeof window !== "undefined";
     const storage = isBrowser
         ? type === "local"
@@ -12,7 +12,7 @@ export default function useLocalStorage<T>(key: string, defaultValue: T, type: S
         : null;
 
     const [state, setState] = useState<T>(() => {
-        if (!isBrowser || !storage) return defaultValue;
+        if (key === null || !storage) return defaultValue;
 
         try {
             const stored = storage.getItem(key);
@@ -24,7 +24,7 @@ export default function useLocalStorage<T>(key: string, defaultValue: T, type: S
     });
 
     useEffect(() => {
-        if (!isBrowser || !storage) return;
+        if (key === null || !storage) return;
 
         try {
             storage.setItem(key, JSON.stringify(state));
@@ -34,7 +34,7 @@ export default function useLocalStorage<T>(key: string, defaultValue: T, type: S
     }, [key, state, storage]);
 
     const remove = () => {
-        if (!isBrowser || !storage) return null;
+        if (key === null || !storage) return null;
 
         storage.removeItem(key);
         setState(defaultValue);
@@ -52,33 +52,5 @@ export function getLocalStorage(key: string, type: StorageType) {
     }
     catch {
         new Error("Failed to get localStorage item: " + key);
-    }
-}
-
-export function updateLocalStorage<T>(
-    key: string,
-    updater: ((value: T) => T) | T,
-    type: StorageType
-) {
-    if (typeof window === "undefined") return;
-
-    const storage = type === "local" ? localStorage : sessionStorage;
-
-    try {
-        const stored = storage.getItem(key);
-
-        const current = stored
-            ? (JSON.parse(stored) as T)
-            : undefined;
-
-        const updated = typeof updater === "function"
-            ? (updater as (value: T) => T)(current as T)
-            : updater;
-
-        storage.setItem(key, JSON.stringify(updated));
-
-        return updated;
-    } catch {
-        return undefined;
     }
 }
