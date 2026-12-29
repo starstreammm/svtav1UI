@@ -18,11 +18,6 @@ export interface VideoInsertConfig {
 export interface VideoResponse {
     info: VideoInfo;
     args: VideoTranscodeArgs;
-    eta?: number;
-}
-
-export interface ImageInsertConfig {
-    priority: boolean;
 }
 
 export type LLMResponse = [string, LanguageKey];

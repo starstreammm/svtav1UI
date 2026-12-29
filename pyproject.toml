@@ -1,31 +1,21 @@
 [project]
 name = "svtav1ui"
-version = "4.2.0"
-description = "A WebUI for SVT-AV1 through FFmpeg."
+version = "5.0.0rc1"
+description = "Distributed SVT-AV1 and subtitle task manager"
 readme = "README.md"
 authors = [
     { name = "StarStreammm", email = "xxh_private@outlook.com" }
 ]
 requires-python = ">=3.10"
 dependencies = [
-    "bitarray>=3.11.0",
-    "fastapi>=0.141.1",
-    "natsort>=8.4.0",
-    "pandas>=2.3.3",
-    "psutil>=7.2.2",
-    "pypinyin>=0.55.0",
-    "scikit-learn>=1.7.2",
-    "uvicorn>=0.54.0",
-    "xgboost>=3.2.0",
-]
-
-[project.optional-dependencies]
-openai = [
-    "openai>=3.46.0",
-]
-mlx = [
-    "mlx-lm ; platform_machine == 'arm64' and sys_platform == 'darwin'",
-]
-llama = [
-    "llama-cpp-python",
+    "catboost>=1.2.8",
+    "cryptography>=44",
+    "fastapi>=0.115",
+    "grpcio>=1.70",
+    "httpx>=0.28",
+    "natsort>=8.4",
+    "protobuf>=5",
+    "pydantic>=2.10",
+    "pypinyin>=0.55",
+    "uvicorn>=0.34",
 ]

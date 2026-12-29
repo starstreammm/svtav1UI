@@ -1,11 +1,20 @@
 .DS_Store
-.env
+/.build/
+/.vscode/
+
 /node_modules/
 /src/data/
+/manager/data/
+svt-worker.json
+svt-worker.state
+svt-worker.lock
+.svt-worker-*
+/inference/mlx/.build/
+/inference/mlx/.swiftpm/
+/inference/plugins/
 
 # React Router
 /.react-router/
-/build/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
@@ -216,4 +225,3 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
-

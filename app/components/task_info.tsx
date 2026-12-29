@@ -1,11 +1,38 @@
 import { Box, Typography, type TypographyVariant } from "@mui/material";
 
+import ExpandMore from "@mui/icons-material/ExpandMoreRounded";
 import type { VideoInfo, VideoTranscodeArgs, ImageInfo, ImageTranscodeArgs } from "~/models/task";
 import { Language, Rotate } from "~/models/const";
-import type { TranscodeSettings } from "~/models/settings";
 
 
-export function formatBytes(bytes: number, decimals = 2): string {
+export function PhotoSummary({ folder, count }: { folder: string; count: number }) {
+    return (
+        <Box
+            component="span"
+            sx={{
+                display: "flex",
+                alignItems: "baseline",
+                flexWrap: "wrap",
+                columnGap: 0.75,
+                maxWidth: "100%",
+            }}
+        >
+            <Box
+                component="strong"
+                title={folder}
+                sx={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+            >
+                {folder}
+            </Box>
+            <Typography component="span" variant="caption" color="text.secondary" noWrap>
+                + {count} {count === 1 ? "image" : "images"}
+            </Typography>
+        </Box>
+    );
+}
+
+
+function formatBytes(bytes: number): string {
     if (bytes === 0) return "0 B";
 
     const k = 1024;
@@ -13,18 +40,20 @@ export function formatBytes(bytes: number, decimals = 2): string {
 
     const i = Math.floor(Math.log(bytes) / Math.log(k));
 
-    return `${parseFloat((bytes / k ** i).toFixed(decimals))} ${sizes[i]}`;
+    return `${parseFloat((bytes / k ** i).toFixed(2))} ${sizes[i]}`;
 }
 
 
-export function TaskInfoItemBase({ content, size = "body2", pl }: {
-    content: [string, string | number][];
+export function TaskInfoItemBase({
+    content,
+    size = "body2",
+}: {
+    content: TaskField[];
     size?: TypographyVariant;
-    pl?: number;
 }) {
     return (
         <>
-            {content.map(([key, value]) =>
+            {content.map(([key, value]) => (
                 <Typography
                     key={key}
                     variant={size}
@@ -32,143 +61,164 @@ export function TaskInfoItemBase({ content, size = "body2", pl }: {
                         overflowWrap: "anywhere",
                         wordBreak: "break-all",
                         textIndent: "3em hanging",
-                        pl: pl,
                     }}
                 >
-                    <Box component="b" sx={{ color: "secondary.dark" }}>{key}:</Box> {value}
+                    <Box component="b" sx={{ color: "secondary.dark" }}>
+                        {key}:
+                    </Box>{" "}
+                    {value}
                 </Typography>
-            )}
+            ))}
         </>
     );
 }
 
+export type TaskField = [label: string, value: string | number, width?: "full"];
 
-export function VideoInfoComponent({ video, index }: { video: VideoInfo, index?: number }) {
+export function TaskFields({ items }: { items: TaskField[] }) {
     return (
-        <>
-            {index !== undefined &&
-                <Typography variant="h6" gutterBottom color='primary' sx={{ mt: index === 0 ? 0 : 1 }}>
-                    <b>File {index > 0 ? `No. ${index}` : ""}</b>
-                </Typography>
-            }
-            <TaskInfoItemBase size="body1" content={[
-                ["Name", video.path.split("/").slice(-1)[0]],
-                ["Path", video.path],
-                ["Size", formatBytes(video.size)],
-                ["Codec", video.codec],
-                ["Width", video.width],
-                ["Height", video.height],
-                ["SAR", video.sar],
-                ["Pixel Format", video.pix_fmt],
-                ["Color Info", `s: ${video.color_space}; t: ${video.color_transfer}; p: ${video.color_primaries}`],
-                ["Bit Rate", `${(video.bit_rate / 1000 / 1000).toFixed(2)} Mbps`],
-                ["Frame Rate", `${video.frame_rate} fps`],
-                ["Duration", `${Math.floor(video.duration / 60)} min ${Math.floor(video.duration % 60)} sec`],
-                ["Audio Bit Rate", `${(video.audio_bit_rate / 1000).toFixed(2)} kbps`]
-            ]} />
-        </>
+        <dl className="task-fields">
+            {items.map(([label, value, width]) => (
+                <div key={label} className={width}>
+                    <dt>{label}</dt>
+                    <dd>{value}</dd>
+                </div>
+            ))}
+        </dl>
     );
 }
 
-export function VideoArgsComponent({ size, task }: {
-    size?: TypographyVariant;
-    task: VideoTranscodeArgs;
+export function TaskPath({ path }: { path: string }) {
+    const split = path.lastIndexOf("/") + 1;
+    return (
+        <span className="task-file-path" dir="auto">
+            <span>{path.slice(0, split)}</span>
+            <strong>{path.slice(split)}</strong>
+        </span>
+    );
+}
+
+export function MediaFiles({
+    files,
+    originals,
+}: {
+    files: (ImageInfo | VideoInfo)[];
+    originals?: ImageInfo[];
 }) {
-    return (
-        <TaskInfoItemBase size={size} content={[
-            ["Video Bit Rate", `${(task.video_br / 1000 / 1000).toFixed(2)} Mbps`],
-            ["Audio Bit Rate", `${(task.audio_br / 1000).toFixed(2)} kbps`],
-            ["Pixel Format", task.pix_fmt],
-            ["SAR Fix", task.sar_fix === "" ? "N/A" : task.sar_fix],
-            ["Zscale", task.zscale],
-            ["Rotate", typeof task.rotate === "number" ? Rotate[task.rotate] : "N/A"],
-            ["Trim Start", `${task.trim_start} sec`],
-            ["Trim End", `${task.trim_end} sec`],
-            ["Subtitle", task.subtitle ? Language[task.subtitle] : "None"],
-            ["Translate", task.tran ? Language[task.tran] : "None"],
-            ["Translate Immediately", task.tran_inmediate ? "On" : "Off"],
-        ]} />
-    );
+    return files.map((file, index) => (
+        <MediaInfo
+            key={file.path}
+            file={file}
+            index={files.length > 1 ? index + 1 : undefined}
+            originalSize={originals?.[index].size}
+        />
+    ));
 }
 
-export function ImageInfoComponent({ image, index, hideOutput }: {
-    image: ImageInfo;
+export function MediaInfo({
+    file,
+    index,
+    originalSize,
+    editor = false,
+}: {
+    file: VideoInfo | ImageInfo;
     index?: number;
-    hideOutput?: boolean;
+    originalSize?: number;
+    editor?: boolean;
 }) {
+    const fields: TaskField[] = [
+        ["Size", formatBytes(file.size)],
+        ["Resolution", `${file.width} × ${file.height}`],
+    ];
+    if ("codec" in file) {
+        fields.push(
+            ["Codec", file.codec],
+            ["Duration", `${Math.floor(file.duration / 60)}m ${Math.floor(file.duration % 60)}s`],
+            ["Frame rate", `${file.frame_rate} fps`],
+            ["Video bitrate", `${(file.bit_rate / 1e6).toFixed(2)} Mbps`],
+            ["Audio bitrate", `${(file.audio_bit_rate / 1000).toFixed(2)} kbps`],
+        );
+    } else if (originalSize !== undefined) {
+        fields.push([
+            "Size reduction",
+            originalSize ? `${((1 - file.size / originalSize) * 100).toFixed(2)}%` : "—",
+        ]);
+    }
+    fields.push(
+        ["Pixel format", file.pix_fmt],
+        ["SAR", file.sar],
+        ["Color space", file.color_space],
+        ["Transfer", file.color_transfer],
+        ["Primaries", file.color_primaries],
+    );
+    if ("output_name" in file && originalSize === undefined) {
+        fields.push(
+            ["Output name", file.output_name],
+            ["Output format", file.output_pix_fmt],
+            ["Rotation", file.rotate === null ? "None" : Rotate[file.rotate]],
+            ["SAR fix", file.sar_fix || "None", "full"],
+            ["Zscale", file.zscale, "full"],
+        );
+    }
+    if (editor) {
+        return (
+            <TaskInfoItemBase
+                size="body1"
+                content={[
+                    ["Name", file.path.slice(file.path.lastIndexOf("/") + 1)],
+                    ["Path", file.path],
+                    ...fields,
+                ]}
+            />
+        );
+    }
+    if (index === undefined) {
+        return (
+            <>
+                <TaskPath path={file.path} />
+                <TaskFields items={fields} />
+            </>
+        );
+    }
     return (
-        <>
-            {index !== undefined &&
-                <Typography color='primary' sx={{ mt: index === 0 ? 0 : 1 }}>
-                    <b>File {index > 0 ? index : ""}</b>
-                </Typography>
-            }
-            <TaskInfoItemBase size="body1" content={[
-                ["Name", image.path.split("/").slice(-1)[0]],
-                ["Path", image.path],
-                ...(hideOutput
-                    ? []
-                    : [["Output Name", image.output_name] as [string, string]]
-                ),
-                ["Size", formatBytes(image.size)],
-                ["Width", image.width],
-                ["Height", image.height],
-                ["SAR", image.sar],
-                ...(hideOutput
-                    ? []
-                    : [["SAR Fix", image.sar_fix === "" ? "N/A" : image.sar_fix] as [string, string]]
-                ),
-                ["Pixel Format", image.pix_fmt],
-                ...(hideOutput
-                    ? []
-                    : [["Output Pixel Format", image.output_pix_fmt] as [string, string]]
-                ),
-                ["Color Info", `s: ${image.color_space}; t: ${image.color_transfer}; p: ${image.color_primaries}`],
-                ...(hideOutput
-                    ? []
-                    : [["Zscale", image.zscale] as [string, string]]
-                ),
-                ...(hideOutput
-                    ? []
-                    : [["Rotate", typeof image.rotate === "number" ? Rotate[image.rotate] : "N/A"] as [string, string]]
-                ),
-            ]} />
-        </>
+        <details className="task-file" open={index === 1}>
+            <summary>
+                <span className="task-file-number">{index}</span>
+                <TaskPath path={file.path} />
+                <ExpandMore fontSize="small" />
+            </summary>
+            <TaskFields items={fields} />
+        </details>
     );
 }
 
-export function ImageOutputInfoComponent({ image }: { image: ImageInfo }) {
+export function VideoArgsComponent({ task }: { task: VideoTranscodeArgs }) {
     return (
-        <TaskInfoItemBase size="body1" content={[
-            ["Output Name", image.output_name],
-            ["SAR Fix", image.sar_fix === "" ? "N/A" : image.sar_fix],
-            ["Output Pixel Format", image.output_pix_fmt],
-            ["Zscale", image.zscale],
-        ]} />
+        <TaskFields
+            items={[
+                ["Video bitrate", `${(task.video_br / 1e6).toFixed(2)} Mbps`],
+                ["Audio bitrate", `${(task.audio_br / 1000).toFixed(2)} kbps`],
+                ["Pixel format", task.pix_fmt],
+                ["Rotation", task.rotate === null ? "None" : Rotate[task.rotate]],
+                ["Trim start", `${task.trim_start}s`],
+                ["Trim end", `${task.trim_end}s`],
+                ["Subtitles", task.subtitle ? Language[task.subtitle] : "None"],
+                ["Translate to", task.tran ? Language[task.tran] : "None"],
+                ["Prioritize translation", task.tran_inmediate ? "On" : "Off"],
+                ["SAR fix", task.sar_fix || "None"],
+                ["Zscale", task.zscale, "full"],
+            ]}
+        />
     );
 }
 
-export function ImageArgsComponent({ size, args }: {
-    size?: TypographyVariant;
-    args: ImageTranscodeArgs;
-}) {
+export function ImageArgsComponent({ args }: { args: ImageTranscodeArgs }) {
     return (
-        <TaskInfoItemBase size={size} content={[
-            ["CRF", args.crf],
-            ["cpu_used", args.cpu_used],
-        ]} />
-    );
-}
-
-export function SettingsInfoComponent({ size, settings }: {
-    size?: TypographyVariant;
-    settings: TranscodeSettings;
-}) {
-    return (
-        <TaskInfoItemBase size={size} content={[
-            ["Overwrite", settings.overwrite ? "On" : "Off"],
-            ["Delete Source", settings.delete_source ? "On" : "Off"],
-            ["Retry", `${settings.retry} times`],
-        ]} />
+        <TaskFields
+            items={[
+                ["CRF", args.crf],
+                ["Photo preset", args.cpu_used],
+            ]}
+        />
     );
 }

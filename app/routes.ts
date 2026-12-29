@@ -1,9 +1,9 @@
-import { type RouteConfig, index, route, layout } from "@react-router/dev/routes";
+import { type RouteConfig, route, layout } from "@react-router/dev/routes";
 
 export default [
-    index("routes/connection.tsx"),
     layout("routes/frame.tsx", [
-        route("/running", "routes/running/index.tsx"),
+        route("/dashboard?", "routes/dashboard.tsx"),
+        route("/devices", "routes/devices.tsx"),
         route("/waiting", "routes/waiting/index.tsx"),
         route("/llm-waiting", "routes/waiting/llm_index.tsx"),
         route("/completed", "routes/completed/index.tsx"),

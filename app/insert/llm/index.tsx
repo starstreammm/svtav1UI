@@ -1,35 +1,24 @@
-import Dialog from "~/components/action_dialog";
-import {
-    DialogTitle,
-    DialogContent,
-    DialogActions,
-    Button,
-    Typography,
-    Divider,
-    Box,
-    MenuItem,
-    Select,
-    TextField,
-} from '@mui/material';
+import { EditorDialog, EditorContent, IslandHeader } from "../editor_layout";
+import EditorActions from "../editor_actions";
+import { Paper, Typography, Box, MenuItem, Select, TextField } from "@mui/material";
 
-import { useState } from 'react';
+import { useState } from "react";
 import { useNavigate } from "react-router";
 
 import type { LLMTaskInfo } from "~/models/task";
 import type { LLMWaiting } from "~/models/waiting";
-import { useFunctionHealth } from "~/hooks/health";
-import { Language, type LanguageKey } from '~/models/const';
+import { useFunctionHealth, useHealthQuery } from "~/hooks/health";
+import { Language, type LanguageKey } from "~/models/const";
 import type { LLMResponse } from "../models";
 import { pushMsg } from "~/components/error_popout";
-import { NobarOverflow, ColumnWidth } from "~/components/frame";
+import { NobarOverflow } from "~/components/frame";
 import { DestLangSelector, isValidDestination } from "~/components/select";
-import PathSelector from "~/components/pathselector";
+import { PathField } from "~/components/path_dialog";
 import { SettingItemFrame } from "~/routes/settings/components/frame";
-import { LLMSettingPage } from "~/routes/settings/llm_settings";
+import { LLMSettingPage, LLMWorkerSelector } from "~/routes/settings/llm_settings";
 import { submitTask, getOutputPath, getOriginalLanguage } from "./function";
 import InputPart from "../file_selector";
 import { appendUniqueFiles, findDuplicatePath } from "../file_paths";
-
 
 export default function InsertLLMTaskDialog({
     retry_task,
@@ -44,7 +33,11 @@ export default function InsertLLMTaskDialog({
 }) {
     const navigate = useNavigate();
     const { translator: lock } = useFunctionHealth();
+    const { data: health } = useHealthQuery(false);
+    const workers = health?.llm_workers ?? [];
     const initialTask = edit_task ?? retry_task;
+    const [workerId, setWorkerId] = useState(initialTask?.worker_id);
+    const worker = workers.find((item) => item.id === (workerId ?? health?.llm_default));
     const [inserting, setInserting] = useState(false);
     const [files, setFiles] = useState<LLMResponse[]>(() =>
         initialTask ? [[initialTask.input, initialTask.args.original]] : []
@@ -68,14 +61,21 @@ export default function InsertLLMTaskDialog({
     const destinationError = "Choose a target language that differs from every file’s original language.";
 
     const duplicatePath = findDuplicatePath(files);
-    const canSubmit = files.length > 0 && lock === null && duplicatePath === undefined &&
-        !outputError && !!destLang && !invalidDestination;
+    const canSubmit =
+        files.length > 0 &&
+        lock === null &&
+        !!worker &&
+        duplicatePath === undefined &&
+        !outputError &&
+        !!destLang &&
+        !invalidDestination;
 
     const onCommit = () => {
         if (!canSubmit) return;
         setInserting(true);
         Promise.allSettled(files.map((file) => submitTask({
             input: file[0],
+            worker_id: worker.id,
             args: {
                 original: file[1],
                 destination: destLang,
@@ -103,59 +103,56 @@ export default function InsertLLMTaskDialog({
                 if (retry_task)
                     navigate("/failed");
                 else
-                    navigate("/running");
+                    navigate("/dashboard");
             }
         }).finally(() => setInserting(false));
     }
 
+    const cancel = edit_task && inserting ? undefined : onCancel;
     return (
-        <Dialog open fullScreen onClose={edit_task && inserting ? undefined : onCancel}>
-            <DialogTitle>
-                <Typography variant="h4" sx={{ fontWeight: "bold" }}>
-                    {edit_task ? "Edit LLM Task" : "Insert LLM Task"}
-                </Typography>
-            </DialogTitle>
-            <DialogContent sx={{ p: 0 }}>
-                <Box sx={{
-                    display: "flex",
-                    flexDirection: "row",
-                    width: "100%",
-                    height: "100%",
-                    gap: 1,
-                    px: 1,
-                }}>
-                    <ColumnWidth>
-                        <InputPart
-                            type="llm"
-                            locked={!!edit_task}
-                            duplicatePath={duplicatePath}
-                            disable_remove={retry_task ? 1 : 0}
-                            files={files}
-                            setFiles={setFiles}
-                            onInsert={async (paths) => {
-                                if (typeof paths === "string") return;
-                                const newFiles = paths.map((path) => [path, getOriginalLanguage(path)] as LLMResponse);
-                                setFiles(prev => appendUniqueFiles(prev, newFiles));
-                            }}
-                        />
-                    </ColumnWidth>
-                    <Divider orientation="vertical" flexItem />
-                    <ColumnWidth width="63%">
-                        <NobarOverflow>
-                            {edit_task && <>
-                                <Box sx={{ display: "flex", gap: 2, px: 3, pt: 2 }}>
-                                    <PathSelector
+        <EditorDialog title={edit_task ? "Edit Task" : "Add Translation Task(s)"} onClose={cancel}>
+            <EditorContent layout="translation">
+                <Paper className="island">
+                    <InputPart
+                        type="llm"
+                        locked={!!edit_task}
+                        duplicatePath={duplicatePath}
+                        disable_remove={retry_task ? 1 : 0}
+                        files={files}
+                        setFiles={setFiles}
+                        onInsert={async (paths) => {
+                            if (typeof paths === "string") return;
+                            const newFiles = paths.map(
+                                (path) => [path, getOriginalLanguage(path)] as LLMResponse,
+                            );
+                            setFiles((prev) => appendUniqueFiles(prev, newFiles));
+                        }}
+                    />
+                </Paper>
+                <Paper className="island">
+                    <IslandHeader title="Settings" />
+                    <NobarOverflow>
+                        {edit_task && (
+                            <>
+                                <Box
+                                    sx={{
+                                        display: "flex",
+                                        gap: 2,
+                                        pt: 2,
+                                        flexDirection: { xs: "column", sm: "row" },
+                                    }}
+                                >
+                                    <PathField
                                         label="Output Path"
                                         value={outputDir}
-                                        onClose={setOutputDir}
-                                        type="dir"
-                                        addDir
+                                        onChange={setOutputDir}
+                                        purpose="output"
                                     />
                                     <TextField
                                         fullWidth
                                         label="Output File Name"
                                         value={outputName}
-                                        onChange={event => setCustomName(event.target.value)}
+                                        onChange={(event) => setCustomName(event.target.value)}
                                         error={!!outputError}
                                         helperText={outputError}
                                     />
@@ -163,47 +160,51 @@ export default function InsertLLMTaskDialog({
                                 <SettingItemFrame title="Original Language">
                                     <Select
                                         value={originals[0]}
-                                        onChange={event => setFiles([[edit_task.input, event.target.value as LanguageKey]])}
+                                        onChange={(event) =>
+                                            setFiles([[edit_task.input, event.target.value as LanguageKey]])
+                                        }
                                         sx={{ width: 138, ml: 1 }}
                                     >
-                                        {Object.entries(Language).map(([code, name]) =>
-                                            <MenuItem key={code} value={code}>{name}</MenuItem>
-                                        )}
+                                        {Object.entries(Language).map(([code, name]) => (
+                                            <MenuItem key={code} value={code}>
+                                                {name}
+                                            </MenuItem>
+                                        ))}
                                     </Select>
                                 </SettingItemFrame>
-                            </>}
-                            <SettingItemFrame title="Translate Language">
-                                <DestLangSelector
-                                    org={originals}
-                                    value={destLang}
-                                    onChange={(value) => setDestLang(value)}
-                                />
-                            </SettingItemFrame>
-                            {invalidDestination &&
-                                <Typography color="error" variant="body2" role="alert">
-                                    {destinationError}
-                                </Typography>
-                            }
-                            <LLMSettingPage embedded />
-                        </NobarOverflow>
-                    </ColumnWidth>
-                </Box>
-            </DialogContent>
-            <DialogActions sx={{ pb: 3, pr: 3, gap: 1 }}>
-                {lock && <Typography role="status" color="text.secondary">{lock}</Typography>}
-                <Button disabled={!!edit_task && inserting} onClick={onCancel} variant="outlined">
-                    Cancel
-                </Button>
-                <Button
-                    variant="contained"
-                    data-dialog-confirm onClick={onCommit}
-                    disabled={!canSubmit}
-                    loading={inserting}
-                    loadingPosition="end"
-                >
-                    {edit_task ? "Save" : "Insert"}
-                </Button>
-            </DialogActions>
-        </Dialog >
+                            </>
+                        )}
+                        <SettingItemFrame title="Translate Language">
+                            <DestLangSelector
+                                org={originals}
+                                value={destLang}
+                                onChange={(value) => setDestLang(value)}
+                            />
+                        </SettingItemFrame>
+                        {invalidDestination && (
+                            <Typography color="error" variant="body2" role="alert">
+                                {destinationError}
+                            </Typography>
+                        )}
+                        <LLMWorkerSelector
+                            title="LLM worker"
+                            workers={workers}
+                            worker={worker}
+                            disabled={inserting}
+                            onChange={setWorkerId}
+                        />
+                        <LLMSettingPage embedded />
+                    </NobarOverflow>
+                </Paper>
+            </EditorContent>
+            <EditorActions
+                editing={!!edit_task}
+                busy={inserting}
+                canSubmit={canSubmit}
+                lock={lock}
+                onCancel={cancel}
+                onCommit={onCommit}
+            />
+        </EditorDialog>
     );
 }

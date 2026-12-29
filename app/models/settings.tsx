@@ -1,3 +1,14 @@
+export interface PrefixRule {
+    mode: "normal" | "regular";
+    find: string;
+}
+
+export interface SystemSettings {
+    prefix_mode: "longest first" | "manual";
+    hidden_prefixes: PrefixRule[];
+    expiry_hours: number;
+}
+
 export interface TranscodeSettings {
     // General Settings
     overwrite: boolean;
@@ -22,7 +33,6 @@ export interface TranscodeSettings {
 
 export interface WhisperSettings {
     // whisper settings
-    asr_model: string | null
     voice_temperature: number
     max_length_segment: number
     no_speech_threshold: number
@@ -33,29 +43,22 @@ export interface WhisperSettings {
     no_fallback: boolean
 
     // VAD settings
-    vad_model: string | null
     voice_speech_duration: number
     voice_minimum_silence_duration: number
     voice_threshold: number
 }
 
 export interface LLMSettings {
-    llm_type: "openai-api" | "llama.cpp" | "mlx"
-    llm_key: string | null
-    max_tokens: number
-    max_input: number
-    prompt: Object[]
-    temperature: number
+    default_worker_id: string | null;
+    max_tokens: number;
+    max_input: number;
+    prompt: { role: "system" | "user" | "assistant"; content: string }[];
+    temperature: number;
 }
 
-export interface TranslatorSettings extends WhisperSettings, LLMSettings { }
-
-export interface TaskSchedule {
-    on: boolean;
-    finish_time: string;
-    max_extend: number;
-    sort: "longest" | "shortest" | "default";
-    weight: "size" | "duration";
+export interface TranslatorSettings extends WhisperSettings, LLMSettings {
+    llm_type: "openai-api" | "local";
+    llm_key: string | null;
 }
 
 export interface ApiPath {

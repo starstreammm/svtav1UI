@@ -1,136 +1,204 @@
-name: Frontend Build & Docker Push & Release
+name: Build and publish SVT-AV1 UI
 
 on:
-  push:
-    tags:
-      - "*"
+    push:
+        tags: ["*"]
 
 permissions:
-  packages: write
-  contents: write
+    contents: read
 
 jobs:
-  docker:
-    runs-on: ubuntu-latest
+    web:
+        runs-on: ubuntu-24.04
+        outputs:
+            prerelease: ${{ steps.version.outputs.prerelease }}
+        steps:
+            -   uses: actions/checkout@v6
+            -   name: Classify release tag
+                id: version
+                run: |
+                    [[ "$GITHUB_REF_NAME" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,119}$ ]] || {
+                        echo "::error::Invalid version for Docker tags"
+                        exit 1
+                    }
+                    if [[ "${GITHUB_REF_NAME,,}" =~ -(rc|beta|alpha|dev|pre)|prerelease ]]; then
+                        echo "prerelease=true" >> "$GITHUB_OUTPUT"
+                    else
+                        echo "prerelease=false" >> "$GITHUB_OUTPUT"
+                    fi
+            -   uses: actions/setup-node@v6
+                with:
+                    node-version: 24
+                    cache: npm
+            -   run: npm ci
+            -   run: npm run build
+            -   name: Package WebUI
+                run: |
+                    mkdir release
+                    tar -czf "release/webui_$GITHUB_REF_NAME.tar.gz" -C build/client .
+            -   uses: actions/upload-artifact@v7
+                with:
+                    name: release-web
+                    path: release/*.tar.gz
+                    if-no-files-found: error
 
-    steps:
-      # -------------------------
-      # 1. Checkout
-      # -------------------------
-      - name: Checkout
-        uses: actions/checkout@v6
+    native:
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    -   runner: ubuntu-24.04
+                        platform: linux-amd64
+                        arch: amd64
+                    -   runner: ubuntu-24.04-arm
+                        platform: linux-arm64
+                        arch: arm64
+                    -   runner: macos-26
+                        platform: macos-arm64
+                    -   runner: windows-2025
+                        platform: windows-amd64
+        runs-on: ${{ matrix.runner }}
+        defaults:
+            run:
+                shell: bash
+        env:
+            PLATFORM: ${{ matrix.platform }}
+        steps:
+            -   uses: actions/checkout@v6
+            -   uses: dtolnay/rust-toolchain@stable
+            -   name: Install Linux toolchains
+                if: runner.os == 'Linux'
+                run: |
+                    sudo apt-get update
+                    sudo apt-get install -y libclang-dev
+            -   name: Locate Windows libclang
+                if: runner.os == 'Windows'
+                run: echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+            -   name: Build and package native worker and llama.cpp plugin
+                run: |
+                    cargo build --release --locked --manifest-path worker/Cargo.toml
+                    sh inference/build.sh llama
+                    mkdir release
+                    case "$RUNNER_OS" in
+                        Windows) worker=svt-worker.exe ;;
+                        *) worker=svt-worker ;;
+                    esac
+                    tar -czf "release/worker_${PLATFORM}_$GITHUB_REF_NAME.tar.gz" -C worker/target/release "$worker"
+                    tar -czf "release/inference-llama_${PLATFORM}_$GITHUB_REF_NAME.tar.gz" -C inference/plugins .
+            -   name: Build and package MLX with its Metal library and downloader
+                if: runner.os == 'macOS'
+                run: |
+                    sh inference/build.sh mlx
+                    tar -czf "release/inference-mlx_${PLATFORM}_$GITHUB_REF_NAME.tar.gz" \
+                        -C inference/plugins libsvt_mlx.dylib mlx.metallib MLX-LICENSE \
+                        -C "$GITHUB_WORKSPACE/inference" download-mlx-metallib.sh
+            -   uses: actions/upload-artifact@v7
+                with:
+                    name: release-${{ matrix.platform }}
+                    path: release/*.tar.gz
+                    if-no-files-found: error
+            -   uses: actions/upload-artifact@v7
+                if: runner.os == 'Linux'
+                with:
+                    name: worker-${{ matrix.arch }}
+                    path: worker/target/release/svt-worker
+                    if-no-files-found: error
 
-      # -------------------------
-      # 2. Setup Node
-      # -------------------------
-      - name: Setup Node
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: npm
+    ffmpeg:
+        strategy:
+            fail-fast: false
+            matrix:
+                runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        runs-on: ${{ matrix.runner }}
+        steps:
+            -   uses: actions/checkout@v6
+            -   name: Install native FFmpeg build dependencies
+                run: |
+                    sudo apt-get update
+                    sudo apt-get install -y --no-install-recommends \
+                        build-essential cmake meson ninja-build nasm pkg-config \
+                        autoconf automake libtool git ca-certificates \
+                        zlib1g-dev libbz2-dev liblzma-dev
+            -   name: Compile static FFmpeg and FFprobe on the runner
+                run: bash docker/build-ffmpeg.sh
+            -   uses: actions/upload-artifact@v7
+                with:
+                    name: ffmpeg-${{ runner.arch }}
+                    path: build/ffmpeg/
+                    if-no-files-found: error
 
-      # -------------------------
-      # 3. Install dependencies
-      # -------------------------
-      - name: Install deps
-        run: npm ci
-
-      # -------------------------
-      # 4. Build frontend - Locally for faster build
-      # -------------------------
-      - name: Build frontend
-        run: npm run build
-
-      # -------------------------
-      # 5. Package GitHub Release
-      # -------------------------
-      - name: Package release
-        run: |
-          mkdir release backend 
-
-          cp -r build/client release/dist
-          cp -r src release/api
-          cp pyproject.toml uv.lock release/api
-          cp nginx_entrypoint.sh release/
-
-          cp -r src backend/src
-          cp pyproject.toml uv.lock backend/
-
-          tar -czf release.tar.gz release
-          tar -czf backend.tar.gz backend
-
-      # -------------------------
-      # 6. Create GitHub Release
-      # -------------------------
-      - name: Create Release
-        if: ${{ !contains(github.ref_name, '-rc') &&
-                !contains(github.ref_name, '-beta') &&
-                !contains(github.ref_name, '-alpha') &&
-                !contains(github.ref_name, '-dev') &&
-                !contains(github.ref_name, '-pre') &&
-                !contains(github.ref_name, 'preRelease') }}
-        uses: softprops/action-gh-release@v2
-        with:
-          name: ${{ github.ref_name }}
-          files: release.tar.gz, backend.tar.gz
-          generate_release_notes: true
-          make_latest: true
-
-      # -------------------------
-      # 7. Docker setup
-      # -------------------------
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      # -------------------------
-      # 8. Login Docker Hub
-      # -------------------------
-      - name: Login Docker Hub
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
-
-      # -------------------------
-      # 9. Login GHCR
-      # -------------------------
-      - name: Login GHCR
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      # -------------------------
-      # 10. Tag logic
-      # -------------------------
-      - name: Set Tag env
-        run: |
-          TAG=${GITHUB_REF#refs/tags/}
-
-          DOCKERHUB_IMAGE=starstreammm/svtav1ui
-          GHCR_IMAGE=ghcr.io/starstreammm/svtav1ui
-
-          TAGS="$DOCKERHUB_IMAGE:$TAG,$GHCR_IMAGE:$TAG"
-
-          if [[ "$TAG" =~ -(rc|beta|alpha|dev) ]]; then
-            echo "Pre-release detected, not updating latest tag"
-          else
-            TAGS="$TAGS,$DOCKERHUB_IMAGE:latest,$GHCR_IMAGE:latest"
-          fi
-
-          echo "TAGS=$TAGS" >> $GITHUB_ENV
-
-      # -------------------------
-      # 11. Build & Push
-      # -------------------------
-      - name: Build and push Docker image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          push: true
-          platforms: linux/amd64,linux/arm64
-          tags: ${{ env.TAGS }}
+    publish:
+        needs: [web, native, ffmpeg]
+        runs-on: ubuntu-24.04
+        permissions:
+            contents: write
+            packages: write
+        env:
+            PRERELEASE: ${{ needs.web.outputs.prerelease }}
+        steps:
+            -   uses: actions/checkout@v6
+            -   uses: actions/download-artifact@v8
+                with:
+                    pattern: release-*
+                    merge-multiple: true
+                    path: release
+            -   uses: actions/download-artifact@v8
+                with:
+                    name: worker-amd64
+                    path: build/worker/amd64
+            -   uses: actions/download-artifact@v8
+                with:
+                    name: worker-arm64
+                    path: build/worker/arm64
+            -   uses: actions/download-artifact@v8
+                with:
+                    pattern: ffmpeg-*
+                    merge-multiple: true
+                    path: build/ffmpeg
+            -   uses: docker/setup-qemu-action@v4
+            -   uses: docker/setup-buildx-action@v4
+            -   name: Build all multi-platform images before publishing
+                run: |
+                    chmod 755 build/ffmpeg/{amd,arm}/{ffmpeg,ffprobe}
+                    mkdir -p build/client
+                    tar -xzf "release/webui_$GITHUB_REF_NAME.tar.gz" -C build/client
+                    for role in manager worker aio; do
+                        docker buildx build --platform linux/amd64,linux/arm64 --target "$role" \
+                            --output "type=oci,dest=$RUNNER_TEMP/$role.tar" .
+                    done
+                    sudo apt-get update
+                    sudo apt-get install -y skopeo
+            -   uses: docker/login-action@v4
+                with:
+                    username: ${{ secrets.DOCKER_USERNAME }}
+                    password: ${{ secrets.DOCKER_PASSWORD }}
+            -   uses: docker/login-action@v4
+                with:
+                    registry: ghcr.io
+                    username: ${{ github.actor }}
+                    password: ${{ secrets.GITHUB_TOKEN }}
+            -   uses: softprops/action-gh-release@v2
+                with:
+                    files: |
+                        release/*.tar.gz
+                        inference/download-mlx-metallib.sh
+                    fail_on_unmatched_files: true
+                    generate_release_notes: true
+                    prerelease: ${{ env.PRERELEASE }}
+                    make_latest: ${{ env.PRERELEASE == 'false' }}
+            -   name: Publish versioned images and stable aliases
+                run: |
+                    for role in manager worker aio; do
+                        tags=("$role-$GITHUB_REF_NAME")
+                        if [[ "$PRERELEASE" == false ]]; then
+                            tags+=("$role")
+                            if [[ "$role" == aio ]]; then
+                                tags+=(latest)
+                            fi
+                        fi
+                        for image in docker.io/starstreammm/svtav1ui ghcr.io/starstreammm/svtav1ui; do
+                            for tag in "${tags[@]}"; do
+                                skopeo copy --all "oci-archive:$RUNNER_TEMP/$role.tar" "docker://$image:$tag"
+                            done
+                        done
+                    done

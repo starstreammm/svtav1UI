@@ -1,0 +1,711 @@
+import asyncio
+import json
+import os
+import shutil
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from time import time
+from typing import Literal
+from uuid import uuid4
+
+from fastapi import APIRouter, Body, FastAPI, HTTPException, Query, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from .const import VERSION
+from .fleet import Fleet
+from .models import (
+    ApiPath,
+    ApiSort,
+    DeviceSettings,
+    ImageTaskInfo,
+    LLMTaskInfo,
+    SystemSettings,
+    TranscodeSettings,
+    TranslatorSettings,
+    VideoInfo,
+    VideoTaskInfo,
+    VirtualDeviceSettings,
+)
+from .path import absolute_directory, manager_listing, path_router, sorted_listing
+from .probe import multivideo_args, probe_batch, probe_task
+from .queue import SETUP_PENDING, Queue, input_paths, outputs, sources
+from .scheduler import placements, remaining, stage, stage_estimate
+from .storage import waiting_table
+
+
+@asynccontextmanager
+async def lifespan(app):
+    global queue, fleet
+    queue = Queue(debug=getattr(app.state, "debug", False))
+    fleet = Fleet(queue)
+    tasks = []
+    try:
+        await fleet.start()
+        if queue.debug:
+            from .debug import seed
+
+            seed(queue)
+            queue.refresh()
+        else:
+            tasks.append(asyncio.create_task(queue.maintain()))
+            tasks.append(asyncio.create_task(queue.estimator.train(queue.refresh)))
+        yield
+    finally:
+        await fleet.stop()
+        tasks.extend(queue.background.values())
+        tasks.extend(queue.checks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        queue.db.close()
+
+
+app = FastAPI(
+    title="SVT-AV1 Manager",
+    version=VERSION,
+    lifespan=lifespan,
+    docs_url="/web/docs",
+    redoc_url="/web/redoc",
+    openapi_url="/web/openapi.json",
+    swagger_ui_oauth2_redirect_url="/web/docs/oauth2-redirect",
+)
+api = APIRouter(prefix="/web")
+api.include_router(path_router)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.getenv("SVT_UI_ORIGIN", "http://localhost:38889,http://127.0.0.1:38889").split(
+        ","
+    ),
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=["Content-Type"],
+)
+
+
+@app.exception_handler(ValueError)
+@app.exception_handler(FileNotFoundError)
+async def invalid(_, error):
+    return JSONResponse({"detail": str(error)}, status_code=422)
+
+
+@api.get("/health")
+async def health():
+    devices = queue.all_devices()
+    pool = queue.pool(devices)
+    now = time()
+    active = set()
+    supported = set()
+    for worker in pool.values():
+        supported.update(worker["kinds"])
+        if worker["available"] and (not worker["deadline"] or worker["deadline"] > now):
+            active.update(worker["kinds"])
+    probe = None if shutil.which("ffprobe") else "Install ffprobe on the manager."
+    media = None if "video" in supported else "Pair an SVT-AV1 worker."
+    whisper = None if "whisper" in supported else "Configure a Whisper worker."
+    workers = queue.llm_workers(devices, pool)
+    translation = None if workers else "No LLM worker connected."
+    return {
+        "status": "ok",
+        "active": sorted(active),
+        "llm_workers": workers,
+        "llm_default": queue.translator.default_worker_id,
+        "functions": dict(
+            ffmpeg=probe,
+            video=probe or media,
+            image=probe or media,
+            whisper=probe or whisper,
+            translator=translation,
+            auto_translator=translation,
+        ),
+    }
+
+
+@api.post("/health/recheck")
+async def recheck():
+    queue.recheck.update(d["id"] for d in queue.devices())
+
+
+@api.get("/settings/version")
+async def version():
+    return VERSION
+
+
+@api.get("/settings/system")
+async def system():
+    return queue.system
+
+
+@api.post("/settings/system")
+async def save_system(settings: SystemSettings):
+    return queue.save("system", settings)
+
+
+@api.get("/settings/transcode")
+async def transcode():
+    return queue.transcode
+
+
+@api.post("/settings/transcode")
+async def save_transcode(settings: TranscodeSettings):
+    return queue.save("transcode", settings)
+
+
+@api.get("/settings/translator")
+async def translator():
+    settings = queue.translator
+    if settings.llm_key:
+        parts = settings.llm_key.split(";")
+        if len(parts) >= 2 and parts[1]:
+            parts[1] = "••••••••"
+        return settings.model_copy(update={"llm_key": ";".join(parts)})
+    return settings
+
+
+def validate_llm_worker(worker_id: str | None, settings: TranslatorSettings):
+    if worker_id is not None:
+        worker = queue.pool(translator=settings).get(worker_id)
+        if not worker or "llm" not in worker["kinds"]:
+            raise ValueError("Choose a configured LLM worker")
+
+
+@api.post("/settings/translator")
+async def save_translator(settings: TranslatorSettings):
+    parts = (settings.llm_key or "").split(";")
+    if len(parts) >= 2 and parts[1] == "••••••••":
+        previous = (queue.translator.llm_key or "").split(";")
+        if len(previous) < 2 or previous[0] != parts[0]:
+            raise ValueError("Enter the API key for the new provider URL")
+        parts[1] = previous[1]
+        settings.llm_key = ";".join(parts)
+    validate_llm_worker(settings.default_worker_id, settings)
+    queue.save("translator", settings)
+    return await translator()
+
+
+@api.get("/devices")
+async def devices():
+    return queue.all_devices()
+
+
+@api.post("/devices/virtual")
+async def add_virtual(config: VirtualDeviceSettings):
+    if not config.api_key:
+        raise ValueError("Enter an API key")
+    with queue.db:
+        queue.db.execute(
+            "INSERT INTO virtual_devices(id,alias,base_url,api_key,model) VALUES(?,?,?,?,?)",
+            (str(uuid4()), config.alias, str(config.base_url), config.api_key, config.model),
+        )
+    queue.refresh()
+
+
+@api.put("/devices/virtual/{device}")
+async def configure_virtual(device: str, config: VirtualDeviceSettings):
+    base_url = str(config.base_url)
+    with queue.db:
+        previous = queue.db.execute(
+            "SELECT base_url FROM virtual_devices WHERE id=?", (device,)
+        ).fetchone()
+        if not previous:
+            raise HTTPException(404, "Unknown virtual device")
+        if not config.api_key and base_url != previous["base_url"]:
+            raise ValueError("Enter the API key for the new provider URL")
+        queue.db.execute(
+            """UPDATE virtual_devices SET alias=?,base_url=?,model=?,
+               api_key=COALESCE(NULLIF(?,''),api_key) WHERE id=?""",
+            (config.alias, base_url, config.model, config.api_key, device),
+        )
+    queue.refresh()
+
+
+@api.post("/devices/pair")
+async def invite(alias: str = Body(default="", embed=True)):
+    return fleet.invite(alias)
+
+
+@api.post("/devices/pair/{device}")
+async def pairing_status(device: str):
+    if fleet.refresh_invite(device):
+        return {"status": "waiting"}
+    paired = next((d for d in queue.devices() if d["id"] == device), None)
+    return {"status": "paired", "device": paired} if paired else {"status": "inactive"}
+
+
+@api.delete("/devices/pair/{device}")
+async def cancel_invite(device: str):
+    fleet.cancel_invite(device)
+
+
+@api.put("/devices/{device}/name")
+async def rename_device(device: str, name: str = Body(embed=True)):
+    with queue.db:
+        if not queue.db.execute(
+            "UPDATE devices SET config=json_set(config, '$.alias', ?) WHERE id=?",
+            (name.strip(), device),
+        ).rowcount:
+            raise HTTPException(404, "Unknown device")
+
+
+@api.put("/devices/{device}")
+async def configure(device: str, config: DeviceSettings):
+    with queue.db:
+        if not queue.db.execute(
+            """UPDATE devices SET config=?, paused=CASE WHEN paused=? THEN 0 ELSE paused END
+               WHERE id=?""",
+            (config.model_dump_json(), SETUP_PENDING, device),
+        ).rowcount:
+            raise HTTPException(404, "Unknown device")
+    queue.refresh()
+
+
+def online_worker(device: str):
+    worker = next((d for d in queue.devices() if d["id"] == device), None)
+    if not worker:
+        raise HTTPException(404, "Unknown worker")
+    if not worker["online"]:
+        raise HTTPException(409, "Worker is offline")
+    if device in fleet.stops:
+        raise HTTPException(409, "Worker is stopping")
+    return worker
+
+
+@api.post("/devices/{device}/check")
+async def check_tools(device: str):
+    online_worker(device)
+    try:
+        report = await fleet.probe(device, "check")
+    except asyncio.TimeoutError as error:
+        raise HTTPException(504, "Worker did not return a tool check") from error
+    if report.error or not report.presence:
+        raise HTTPException(502, report.error or "Missing tool check result")
+    with queue.db:
+        queue.db.execute(
+            "UPDATE device_auth SET presence=? WHERE device=?",
+            (report.presence.model_dump_json(), device),
+        )
+    return report.presence
+
+
+@api.get("/path/ls", tags=["Path"])
+async def list_directory(
+    response: Response,
+    path: str = Query(max_length=4096),
+    device: str = "manager",
+    filter: str = "video",
+) -> ApiPath:
+    response.headers["Cache-Control"] = "no-store"
+    path = absolute_directory(path)
+    if device == "manager":
+        return await asyncio.to_thread(manager_listing, path, filter)
+
+    worker = online_worker(device)
+    # Windows exposes its drives beneath the picker's virtual root.
+    if "windows" in worker["inventory"]["os"].lower() and path != "/":
+        path = path[1:]
+        if path.endswith(":"):
+            path += "/"
+    try:
+        listing = await fleet.probe(device, "ls", path=path)
+    except asyncio.TimeoutError as error:
+        raise HTTPException(504, "Worker did not return a directory listing") from error
+    if listing.error:
+        raise HTTPException(400, listing.error)
+    return await asyncio.to_thread(sorted_listing, listing.dir, listing.file)
+
+
+PathPurpose = Literal["input", "output", "multi-output", "model"]
+
+
+def path_key(purpose: PathPurpose, device: str) -> str:
+    if purpose == "model":
+        online_worker(device)
+    elif device != "manager":
+        raise HTTPException(400, "Media paths belong to the manager")
+    return f"path:{purpose}:{device}"
+
+
+@api.get("/path/last", tags=["Path"])
+async def last_directory(
+    response: Response, purpose: PathPurpose, device: str = "manager"
+) -> str | None:
+    response.headers["Cache-Control"] = "no-store"
+    key = path_key(purpose, device)
+    row = queue.db.execute("SELECT value FROM settings WHERE name=?", (key,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+@api.put("/path/last", tags=["Path"])
+async def remember_directory(
+    purpose: PathPurpose, device: str = "manager", path: str = Body(max_length=4096)
+):
+    key = path_key(purpose, device)
+    path = absolute_directory(path)
+    if device == "manager" and not await asyncio.to_thread(Path(path).is_dir):
+        raise HTTPException(400, "Directory not found")
+    with queue.db:
+        queue.db.execute("REPLACE INTO settings VALUES (?,?)", (key, json.dumps(path)))
+
+
+@api.post("/devices/{device}/confirm")
+async def confirm(device: str):
+    with queue.db:
+        if not queue.db.execute(
+            """UPDATE device_auth SET approved_until=?
+               WHERE device=? AND requested=1 AND expires<=? AND approved_until<=?""",
+            (int(time()) + 300, device, time(), time()),
+        ).rowcount:
+            raise HTTPException(409, "No expired worker is waiting for confirmation")
+
+
+@api.post("/devices/{device}/pause")
+async def pause(device: str, paused: bool, mode: Literal["instant", "drain"] = "drain"):
+    if queue.db.execute(
+        "SELECT 1 FROM devices WHERE id=? AND paused=?", (device, SETUP_PENDING)
+    ).fetchone():
+        raise HTTPException(409, "Save initial worker settings before changing pause state.")
+    instant = paused and mode == "instant"
+    if instant and any(
+        r["device"] == device and r["kind"] == "llm" and r["assignment"]
+        for r in queue.rows("running")
+    ):
+        raise HTTPException(409, "Local translation cannot be suspended. Pause after current work.")
+    queue.pause(device, 2 if instant else int(paused))
+    if instant and any(d["id"] == device for d in queue.virtual_devices()):
+        queue.disconnect(device)
+    queue.refresh()
+
+
+@api.post("/devices/{device}/stop")
+async def stop_worker(device: str):
+    if not online_worker(device)["background"]:
+        raise HTTPException(409, "Only workers started with -d can be stopped remotely")
+    try:
+        stopped = await fleet.stop_worker(device)
+    except asyncio.TimeoutError as error:
+        raise HTTPException(504, "Worker did not confirm shutdown") from error
+    if not stopped:
+        raise HTTPException(409, "Worker connection changed before shutdown")
+    with queue.db:
+        queue.db.execute("UPDATE devices SET deadline=NULL WHERE id=?", (device,))
+
+
+@api.post("/devices/{device}/offline")
+async def offline(device: str, offline: bool):
+    with queue.db:
+        if not queue.db.execute(
+            "UPDATE virtual_devices SET offline=?,deadline=NULL WHERE id=?", (offline, device)
+        ).rowcount:
+            raise HTTPException(404, "Unknown virtual device")
+    if offline:
+        queue.disconnect(device)
+    queue.refresh()
+
+
+@api.post("/devices/{device}/alarm")
+async def alarm(device: str, deadline: int | None = None):
+    if deadline is not None and not time() < deadline <= 253402300799:
+        raise ValueError("Choose a future time")
+    with queue.db:
+        for table in ("devices", "virtual_devices"):
+            if queue.db.execute(
+                f"UPDATE {table} SET deadline=? WHERE id=?", (deadline, device)
+            ).rowcount:
+                return
+        raise HTTPException(404, "Unknown device")
+
+
+@api.delete("/devices/{device}")
+async def revoke(device: str):
+    if any(r["device"] == device for r in queue.rows("running")):
+        raise HTTPException(409, "Cancel or finish this device’s tasks before deleting it.")
+    if queue.db.execute(
+        """SELECT 1 FROM waiting_llm WHERE json_extract(payload,'$.worker_id')=?""",
+        (device,),
+    ).fetchone():
+        raise HTTPException(409, "Reassign or remove this device’s waiting translations first.")
+    with queue.db:
+        queue.db.execute("DELETE FROM devices WHERE id=?", (device,))
+        queue.db.execute("DELETE FROM virtual_devices WHERE id=?", (device,))
+        queue.db.execute("DELETE FROM settings WHERE name=?", (f"path:model:{device}",))
+    queue.recheck.discard(device)
+    queue.detached.discard(device)
+    queue.refresh()
+
+
+def display_photo_folder(paths):
+    folder = os.path.commonpath([path.parent for path in paths])
+    return queue.system.display_path(folder, folder=True)
+
+
+@api.get("/dashboard")
+async def dashboard():
+    waiting_count = queue.db.execute("SELECT COUNT(*) FROM waiting").fetchone()[0]
+    failed_count = queue.db.execute("SELECT COUNT(*) FROM jobs WHERE state='failed'").fetchone()[0]
+    running = []
+    for row in queue.rows("running"):
+        task = json.loads(row["payload"])
+        paths = sources(task)
+        running.append(
+            dict(
+                uid=row["uid"],
+                device=row["device"],
+                kind=row["kind"],
+                progress=row["progress"],
+                detail=row["detail"],
+                elapsed=int((row["paused_at"] or time()) - row["started"]),
+                phase=row["phase"],
+                eta=remaining(row, time()),
+                suspended=bool(row["paused_at"]),
+                inputs=list(map(str, paths)),
+                photo_folder=display_photo_folder(paths) if row["kind"] == "photo" else None,
+                outputs=list(map(str, outputs(row["kind"], task))),
+                args=task["args"],
+                retry=row["retry"],
+            )
+        )
+    return dict(
+        devices=[d for d in queue.all_devices() if d["online"]],
+        running=running,
+        waiting=waiting_count,
+        failed=failed_count,
+    )
+
+
+@api.post("/task/running/cancel")
+async def cancel(uid: int):
+    row = queue.db.execute("SELECT * FROM jobs WHERE uid=? AND state='running'", (uid,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Task is no longer running")
+    task = queue.background.get(row["lease"])
+    queue.fail(row, "Cancelled", retry=False)
+    if task:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@api.get("/task/spawn")
+async def spawn(path: Path):
+    return await probe_task(path.resolve())
+
+
+@api.get("/task/spawn/batch")
+async def batch(path: Path, type: Literal["image", "video"]):
+    return await probe_batch(path.resolve(), type)
+
+
+@api.post("/task/spwan/multi")
+async def multi(infos: list[VideoInfo]):
+    return multivideo_args(infos)
+
+
+@api.post("/task/submit")
+async def submit(
+    task: VideoTaskInfo | ImageTaskInfo, priority: bool = False, update: int | None = None
+):
+    if not task.input or not all(f.path.is_file() for f in task.input):
+        raise ValueError("Missing input files")
+    for item in task.input:
+        item.path = item.path.resolve()
+    if len({item.path for item in task.input}) != len(task.input):
+        raise ValueError("Each input may appear only once")
+    task.output = task.output.resolve()
+    if isinstance(task, ImageTaskInfo):
+        for item in task.input:
+            if not item.output_name.strip() or "/" in item.output_name or "\\" in item.output_name:
+                raise ValueError("Expected a photo filename, not a path")
+    elif "video" in task.type and task.output.suffix.lower() != ".mp4":
+        raise ValueError("Expected an MP4 destination")
+    payload = task.model_dump(mode="json")
+    paths = outputs(stage(task.type), payload)
+    if isinstance(task, VideoTaskInfo) and task.args.subtitle:
+        if "video" in task.type:
+            paths.append(task.output)
+        if task.args.tran:
+            paths.append(task.output.with_suffix(f".{task.args.tran}.srt"))
+    if len(set(paths)) != len(paths) or set(paths).intersection(sources(payload)):
+        raise ValueError("Output paths must be unique and different from the inputs")
+    if any(not p.parent.is_dir() for p in paths):
+        raise ValueError("Output directory does not exist")
+    if not task.settings.overwrite and any(p.exists() for p in paths):
+        raise ValueError("An output already exists and overwrite is disabled")
+    return queue.submit(payload, priority, update)
+
+
+@api.post("/task/submit/llm")
+async def submit_llm(task: LLMTaskInfo, update: int | None = None):
+    validate_llm_worker(task.worker_id, queue.translator)
+    task.input, task.output = task.input.resolve(), task.output.resolve()
+    if not task.input.is_file() or not task.output.parent.is_dir():
+        raise ValueError("Missing input file or output directory")
+    if task.input == task.output or any(
+        p.suffix.lower() != ".srt" for p in [task.input, task.output]
+    ):
+        raise ValueError("Select distinct SRT files")
+    if task.args.original == task.args.destination:
+        raise ValueError("Choose a different target language")
+    if not queue.transcode.overwrite and task.output.exists():
+        raise ValueError("Subtitle output already exists and overwrite is disabled")
+    return queue.submit(task.model_dump(mode="json"), update=update)
+
+
+def display_paths(task, *, completed=False):
+    hide = queue.system.display_path
+    kind = task["type"]
+    if kind == "photo":
+        folder = display_photo_folder(sources(task))
+        output = str(Path(task["output"][0]["path"]).parent) if completed else task["output"]
+        return dict(inputs=[folder], outputs=[hide(output, folder=True)])
+    inputs = task["input"] if completed and kind == "whisper" else input_paths(task)
+    if completed and kind == "video":
+        paths = [task["output"]["path"]]
+        paths.extend(
+            task["subtitles"][key] for key in ("whisper", "llm") if key in task["subtitles"]
+        )
+    elif completed or kind == "llm":
+        paths = [task["output"]]
+    else:
+        paths = [task["output"]] if "video" in kind else []
+        for language in (task["args"]["subtitle"], task["args"]["tran"]):
+            if language:
+                paths.append(str(Path(task["output"]).with_suffix(f".{language}.srt")))
+    return dict(inputs=[hide(path) for path in inputs], outputs=[hide(path) for path in paths])
+
+
+def view(row):
+    task = json.loads(row["payload"])
+    return dict(
+        task,
+        uid=row["uid"],
+        sort=row["sort"],
+        retry=row["retry"],
+        type=row["type"],
+        eta=row["eta"],
+        error=json.loads(row["errors"]),
+        time=row["finished"] if "finished" in row.keys() else None,
+        display=display_paths(task),
+    )
+
+
+def waiting_views(llm):
+    rows = queue.rows("waiting")
+    pool = queue.pool()
+    forecast = {}
+    for row, device, plan, _, finish in placements(
+        pool, rows, queue.rows("running"), queue.rows("failed")
+    ):
+        forecast[row["uid"]] = dict(
+            device=device,
+            worker_name=pool[device]["name"],
+            planned_eta=stage_estimate(plan),
+            estimated_finish=datetime.fromtimestamp(finish, timezone.utc).isoformat()
+            if finish
+            else None,
+        )
+    unavailable = dict(device=None, worker_name=None, planned_eta=None, estimated_finish=None)
+    return [
+        view(row) | forecast.get(row["uid"], unavailable)
+        for row in rows
+        if (row["type"] == "llm") == llm
+    ]
+
+
+@api.get("/task/waiting")
+async def waiting():
+    return waiting_views(False)
+
+
+@api.get("/task/waiting/llm")
+async def translations():
+    return waiting_views(True)
+
+
+@api.post("/task/waiting/sort")
+async def reorder(data: ApiSort):
+    row = queue.db.execute("SELECT type FROM waiting WHERE uid=?", (data.uid,)).fetchone()
+    if not row:
+        raise HTTPException(409, "The queue has changed")
+    table = waiting_table(row["type"])
+    items = dict(queue.db.execute(f"SELECT uid,sort FROM {table}"))
+    if any(uid is not None and uid not in items for uid in [data.uid, data.last, data.next]):
+        raise HTTPException(409, "The queue has changed")
+    order = (
+        items.get(data.last, min(items.values()) - 1024)
+        + items.get(data.next, max(items.values()) + 1024)
+    ) / 2
+    with queue.db:
+        queue.db.execute(f"UPDATE {table} SET sort=? WHERE uid=?", (order, data.uid))
+        queue.db.execute(f"UPDATE {table} SET priority=1")
+
+
+@api.post("/task/waiting/delete")
+@api.post("/task/waiting/llm/delete")
+async def remove_waiting(uid: int):
+    with queue.db:
+        if not any(
+            queue.db.execute(f"DELETE FROM {table} WHERE uid=?", (uid,)).rowcount
+            for table in ("waiting_media", "waiting_llm")
+        ):
+            raise HTTPException(409, "Task is no longer waiting")
+
+
+def execution(row):
+    return dict(
+        device=row["device"],
+        worker_name=row["worker_name"] or row["device"],
+        dispatch_eta=row["dispatch_eta"],
+        retry=row["retry"],
+    )
+
+
+@api.get("/task/failed")
+async def failed():
+    return [
+        view(r) | execution(r)
+        for r in queue.db.execute(
+            "SELECT * FROM jobs WHERE state='failed' ORDER BY finished DESC,sort,uid"
+        )
+    ]
+
+
+@api.get("/task/completed")
+async def completed():
+    rows = queue.db.execute(
+        """SELECT uid,kind,result,parent_uid,device,worker_name,dispatch_eta,retry
+           FROM jobs WHERE state='completed' ORDER BY finished DESC,uid DESC"""
+    ).fetchall()
+    subtitles = {}
+    tasks = []
+    for row in rows:
+        task = json.loads(row["result"]) | execution(row) | dict(uid=row["uid"])
+        if row["kind"] == "whisper":
+            subtitles.setdefault(row["uid"], {})["whisper"] = task["output"]
+        elif row["kind"] == "llm" and row["parent_uid"] is not None:
+            subtitles.setdefault(row["parent_uid"], {})["llm"] = task["output"]
+        tasks.append(task)
+    for task, row in zip(tasks, rows, strict=True):
+        if row["kind"] == "video":
+            task["subtitles"] = subtitles.get(row["parent_uid"], {})
+        task["display"] = display_paths(task, completed=True)
+    return tasks
+
+
+@api.post("/task/completed/delete")
+async def remove_completed(uid: int):
+    with queue.db:
+        queue.db.execute("DELETE FROM jobs WHERE uid=? AND state='completed'", (uid,))
+
+
+@api.post("/task/failed/delete")
+async def remove_failed(uid: int):
+    with queue.db:
+        queue.db.execute("DELETE FROM jobs WHERE uid=? AND state='failed'", (uid,))
+
+
+@api.post("/task/{state}/clear")
+async def clear(state: Literal["completed", "failed"]):
+    with queue.db:
+        queue.db.execute("DELETE FROM jobs WHERE state=?", (state,))
+
+
+app.include_router(api)

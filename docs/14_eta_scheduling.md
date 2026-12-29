@@ -1,0 +1,44 @@
+# ETA and scheduling
+
+[Contents](00_app_overview.md) · [Queue](06_manager_queue.md) · [Worker telemetry](07_fleet_protocol.md)
+
+## How to read an ETA
+
+[The Python manager](../manager/eta.py) owns feature extraction, fitting, calibration, inference and progress smoothing. Workers report measurements, not predictions. The WebUI formats durations and converts UTC timestamps to local time. The waiting API field `eta` is **processing time**, not a promised wall-clock completion time: it excludes queueing, verification and publication. It uses the smallest eligible estimate (configured workers if none are online). A combined row adds the estimated video stage. Translation is estimated separately when its SRT becomes available. The waiting list instead shows `estimated_finish`: the finish of the current UID under the same provisional placements used for dispatch, including remaining work and other queued jobs on that lane. The manager forecasts both queues together and does not store a stale assignment. A blocked dependency, unavailable worker, missing phase estimate or unknown lane release can leave this timestamp null. Checks, publication and future child UIDs are not part of this forecast. The dashboard shows remaining time for the current lease, including pending recognition during audio extraction. Zero means unknown and displays as a dash.
+
+## History and training arguments
+
+A successful lease contributes one observation per applicable phase, except that photo encoding contributes **one observation per image**. Audio and CPU Whisper are distinct observations. A worker reports active phase seconds excluding suspension; API translation is timed by the manager. Failed, canceled and recovered attempts do not train. Accelerator recognition has no global model and does not pollute CPU samples.
+
+SQLite `model_history` stores family, model scope (`provider`: LLM fingerprint, `per-image-v1` for photos, empty otherwise), worker ID, numeric features in the order below, elapsed seconds and work units. No paths, subtitle text, prompts, credentials, or result objects. Clearing Completed or Failed leaves this table and `eta_models` intact.
+
+| Family | Work units | Predictors in column order |
+| --- | --- | --- |
+| `svtav1` | Trimmed seconds × first input fps (at least 1 fps) | Frames, mean input pixels per frame, total input bytes, requested video bitrate (bit/s), preset, lookahead, 10-bit output flag, benchmark fps |
+| `svtav1-photo` | Pixels in one image (minimum 1) | Input width, input height, input bytes, CRF, cpu_used, benchmark fps |
+| `audio` | Trimmed seconds | Trimmed seconds, clip count, total input bytes, maximum audio bitrate (bit/s), benchmark fps |
+| `whisper-cpu` | Trimmed seconds | Trimmed seconds, max_context, max_length_segment, VAD enabled flag |
+| `llm` | SRT bytes (minimum 1) | SRT bytes, max_input, max_tokens, temperature |
+
+Each photo task remains one lease. For each candidate worker, the manager predicts each image independently using that worker’s benchmark and calibration, then computes **task seconds = sum of predicted image seconds**. The scheduler compares those totals, not the fastest worker for each image. The same sum applies to benchmark fallback estimates. For example, image estimates of 0.4, 1.8 and 0.3 seconds give a task estimate of 2.5 seconds.
+
+The target is natural log of seconds per unit. Predicted seconds = units × exp(predicted log rate + worker correction). CatBoostRegressor uses RMSE, 120 iterations, depth 5, learning rate 0.06, random seed 42, two training threads, constant labels allowed, no verbose output or training files; prediction uses one thread. If all feature vectors are identical no tree can split, so the model is the mean log rate until a subsequent fit. Fitting runs in a manager thread; the event loop owns SQLite writes.
+
+Each family needs **30 successful observations**. For photos, 30 timed images from one or more successfully published tasks suffice. Old batch observations and models remain stored but are excluded from training, calibration and prediction. Update workers to report per-image timings; the manager never divides a total duration by the number of files. Refit when `100 × current_count >= 133 × last_fit_count` (30 → 40 → 54). Persist the model and fitted count, rebuild worker corrections and recompute both waiting queues. Loading a saved model rebuilds calibration from history. A failed fit logs the error and retains the previous estimate. LLM rates are isolated by a fingerprint of API endpoint and model, or local backend and model path. Switching provider requests a new fit for that provider independent of growth, still subject to 30 matching samples. Changing only an API key does not change model identity.
+
+## Calibration and runtime
+
+For each non-LLM family, use Normal–Normal updating on worker log residuals. With prior offset N(0, 0.25) and unit observation variance, the posterior mean is `sum(log(seconds / units) − prediction) / (4 + n)`. A worker with no samples gets zero correction. A successful observation updates the worker calibration between global fits.
+
+Video and audio use FFmpeg output time divided by trimmed duration; Whisper uses its progress percentage. For photos, the worker reports completed file count as a percentage and active time through that same file boundary. The manager uses the sum of predicted seconds for completed images divided by the predicted task total as the EMA progress fraction. With no estimate it uses the file count fraction instead. For increasing progress, measure Δfraction / Δactive_seconds; initialize with the first sample, then use EMA α = 0.30. Remaining seconds = (1 − fraction) / smoothed rate. Until progress advances, use the modeled fraction remaining. Reset at phase/lease boundaries. Translation uses the global estimate minus elapsed time only.
+
+At inventory discovery a worker with SVT encodes 60 synthetic 640×360 frames at preset 8 from FFmpeg lavfi `testsrc2=size=640x360:rate=30` to the null muxer (12-second limit). The manager derives B = 60 / elapsed seconds. Without a fitted model, video and photos use total frame pixels / (640 × 360 × B) × 1.35^(8 − preset), with cpu_used as the photo preset. Audio uses duration / (4 × B). These are rough cold-start heuristics. Missing benchmark, untrained Whisper/LLM and accelerator recognition start at zero; incompatible workers are excluded, never treated as fast.
+
+## Non-preemptive online scheduling
+
+[The scheduler](../manager/scheduler.py) uses longest-processing-time list scheduling with earliest predicted finish placement. This is a heuristic, not an optimality guarantee. On each dispatch it replans only waiting work. Already leased work stays on its worker. [Queue.claim](../manager/queue.py) reads `placements` only until it finds a ready job for the requesting worker. [waiting_views](../manager/app.py) consumes the full placement sequence for forecasts. A worker has a CPU clock and a clock for jobs requiring the whole worker, initialized from active remaining times. A running accelerator recognition blocks the latter but releases CPU. Audio extraction always starts on an idle worker. The only permitted overlap is one accelerated recognition and one video or photo job.
+
+1. Exclude paused, offline, rechecking and incompatible workers and honor translation pins. Hold video for matching subtitle dependencies and hold translation for an outstanding producer of its SRT.
+2. Honor explicit priority and manual order, then favor recognition pipelines when accelerators exist to expose overlap. Within a class consider longer work first, breaking ties in queue order. Unknown equal costs fall back to queue order.
+3. Compare projected finish times, preferring free GPU/NPU recognition over CPU. Reject placements reaching or crossing the worker's alarm. Update provisional clocks as each job is placed. Unknown durations occupy their lane until actual progress or completion; zero never bypasses mutual exclusion.
+4. Issue only placements that can start now, at most one per heartbeat or provider poll. The rest are provisional. If a task overruns the alarm, it keeps its lease. The device starts no new work and pauses when all running tasks finish or are canceled.

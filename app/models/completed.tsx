@@ -1,18 +1,19 @@
+import type { Execution } from "./waiting";
 import type { ImageInfo, ImageTranscodeArgs, LLMTranslateArgs, VideoInfo, VideoTranscodeArgs } from "./task";
 import type { LanguageKey } from "./const";
-
 
 export interface VideoCompleted {
     type: "video";
     input: VideoInfo[];
     output: VideoInfo;
+    subtitles: Partial<Record<"whisper" | "llm", string>>;
     args: VideoTranscodeArgs;
     total_consumed: string;
     finished_time: string;
 }
 
 export interface ImageCompleted {
-    type: "image";
+    type: "photo";
     input: ImageInfo[];
     output: ImageInfo[];
     args: ImageTranscodeArgs;
@@ -20,7 +21,7 @@ export interface ImageCompleted {
     finished_time: string;
 }
 
-export interface WhisperCompleted {
+interface WhisperCompleted {
     type: "whisper";
     input: string[];
     output: string;
@@ -29,7 +30,7 @@ export interface WhisperCompleted {
     finished_time: string;
 }
 
-export interface LLMCompleted {
+interface LLMCompleted {
     type: "llm";
     input: string;
     output: string;
@@ -38,4 +39,4 @@ export interface LLMCompleted {
     finished_time: string;
 }
 
-export type ApiCompleted = VideoCompleted | ImageCompleted | WhisperCompleted | LLMCompleted;
+export type ApiCompleted = Execution & (VideoCompleted | ImageCompleted | WhisperCompleted | LLMCompleted);

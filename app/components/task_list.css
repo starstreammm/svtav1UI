@@ -1,0 +1,247 @@
+.task-list {
+    container-type: inline-size;
+}
+
+.task-grid {
+    --path: minmax(0, auto);
+    --transfer: minmax(min-content, 33vw);
+    --route: var(--path) var(--transfer) var(--path);
+    display: grid;
+    grid-template-columns: var(--route);
+    justify-content: stretch;
+    column-gap: 0.625rem;
+}
+
+@container (width > 52rem) {
+    .task-grid {
+        --text: minmax(max-content, auto);
+        --pair: repeat(2, var(--text));
+        grid-template-columns: var(--pair) var(--route) var(--text) max-content;
+        column-gap: 1rem;
+    }
+
+    .task-grid:has(> .history) {
+        grid-template-columns: var(--pair) var(--route) max-content;
+    }
+
+    .task-grid:has(> .translation) {
+        grid-template-columns:
+            var(--text) var(--path) var(--text) var(--transfer) var(--pair)
+            max-content;
+    }
+}
+
+.task-row {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+    align-items: center;
+    padding: 0 1rem;
+    font-size: 0.9rem;
+    font-variant-numeric: tabular-nums;
+    background: var(--mui-palette-background-paper);
+}
+
+.task-row + .task-row {
+    border-top: 1px solid var(--mui-palette-divider);
+}
+
+.task-open {
+    grid-column: 1 / -2;
+    display: grid;
+    grid-template-columns: subgrid;
+    align-items: center;
+    min-height: 4.75rem;
+    padding-block: 0.875rem;
+    cursor: pointer;
+    outline-offset: -3px;
+}
+
+.waiting .task-open {
+    cursor: grab;
+    user-select: none;
+}
+
+.task-row:focus-visible,
+.task-open:focus-visible {
+    outline: 2px solid var(--mui-palette-primary-dark);
+    border-radius: 8px;
+}
+
+.task-finish,
+.task-transfer {
+    text-align: center;
+    white-space: nowrap;
+}
+
+.task-start,
+.task-tags {
+    text-align: left;
+}
+
+.task-start,
+.task-row time small {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.task-row small,
+.task-count,
+.task-transfer {
+    font-size: 0.79rem;
+    color: var(--mui-palette-text-secondary);
+}
+
+.task-row strong,
+.task-row time {
+    font-weight: 600;
+}
+
+.task-input,
+.task-actions {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+}
+
+.task-input,
+.task-language,
+.task-output {
+    overflow-wrap: anywhere;
+}
+
+.task-input {
+    gap: 0.625rem;
+}
+
+.task-tags {
+    display: grid;
+    grid-template-columns: repeat(2, max-content);
+    justify-items: start;
+    gap: 0.25rem;
+}
+
+.task-tags > :nth-child(3) {
+    grid-column: 1 / -1;
+}
+
+.task-count {
+    white-space: nowrap;
+}
+
+.task-path {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.task-input strong {
+    white-space: normal;
+}
+
+.task-row:not(.translation) .task-input,
+.task-language {
+    text-align: right;
+}
+
+.task-row:not(.translation) .task-input,
+.task-input > span {
+    justify-content: flex-end;
+}
+
+.task-output {
+    text-align: left;
+}
+
+.task-actions {
+    justify-content: flex-end;
+}
+
+.task-transfer {
+    position: relative;
+    min-width: 3rem;
+    height: 24px;
+}
+
+.task-transfer span {
+    display: block;
+    transform: translateY(-0.875rem);
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .task-row:hover {
+        background: var(--mui-palette-action-hover);
+    }
+}
+
+@container (max-width: 52rem) {
+    .task-row {
+        padding-inline: 0.75rem;
+    }
+
+    .task-open {
+        grid-column: 1 / -1;
+        grid-row: 1;
+        grid-template-rows: 2.75rem auto auto;
+        row-gap: 0.625rem;
+        padding-block: 0.5rem 1.25rem;
+    }
+
+    .task-start {
+        grid-area: 1 / 1 / 2 / -1;
+        justify-self: start;
+    }
+
+    .task-finish {
+        grid-area: 1 / 1 / 2 / -1;
+        justify-self: center;
+    }
+
+    .task-actions {
+        grid-area: 1 / 1 / 2 / -1;
+        justify-self: end;
+        align-self: start;
+        margin-top: 0.625rem;
+        z-index: 1;
+    }
+
+    .task-actions .MuiIconButton-root {
+        padding: 4px;
+    }
+
+    .task-tags,
+    .translation .task-input {
+        grid-area: 2 / 1 / 3 / -1;
+    }
+
+    .task-input,
+    .task-output,
+    .task-language {
+        min-width: 0;
+    }
+
+    .task-input,
+    .task-language {
+        grid-area: 3 / 1;
+    }
+
+    .task-input {
+        align-items: start;
+        flex-direction: column;
+        gap: 0.25rem;
+    }
+
+    .task-row:not(.translation) .task-input {
+        align-items: end;
+    }
+
+    .task-transfer {
+        grid-area: 3 / 2;
+    }
+
+    .task-output {
+        grid-area: 3 / 3;
+    }
+}

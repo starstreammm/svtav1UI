@@ -1,153 +1,185 @@
-<div align="center">
-  <img src="./public/icon.png" alt="structure" width="288" />
-  <br />
-  <br />
-  <img alt="Node Current" src="https://img.shields.io/node/v/%40rolldown%2Fplugin-babel">
-  <img alt="Python Version" src="https://img.shields.io/badge/python-3.12%2B-blue">
-  <img alt="GitHub License" src="https://img.shields.io/github/license/starstreammm/svtav1UI">
-  <img alt="GitHub Release" src="https://img.shields.io/github/v/release/starstreammm/svtav1UI">
-  <img alt="GitHub Actions Workflow Status" src="https://img.shields.io/github/actions/workflow/status/starstreammm/svtav1UI/publish.yml?label=Release">
-  <br />
-  <img alt="GitHub forks" src="https://img.shields.io/github/forks/starstreammm/svtav1UI">
-	<img alt="GitHub Repo stars" src="https://img.shields.io/github/stars/starstreammm/svtav1UI">
-	<img alt="GitHub Issues or Pull Requests" src="https://img.shields.io/github/issues/starstreammm/svtav1UI">
- </div>
+# SVT-AV1 UI · v5
 
-## New V4 Released!!!
+**The published AIO and manager Docker images are the only officially supported ways to deploy the manager.** Running the Python manager from source is for [testing and debugging only](#local-manager-for-testing-and-debugging-only).
 
-New features:
+The React WebUI talks to one Python manager, which coordinates Rust workers over gRPC. The manager and workers must see the same input and output storage. The WebUI and gRPC carry paths and settings, not media files.
 
-- Add support for images! Now the program can transcode images to AVIF just like videos before.
-- Fix various display issues & providing more details.
-- Rebuild the queue part for new image function.
+## Official manager images
 
-## Features
+Choose **AIO** to start encoding on one host, or **manager** if all workers run separately. Both images include nginx, the WebUI, the manager and FFprobe. Both accept additional native or container workers.
 
-- With WebUI, convenient for checking progress and operation.
-- Run `ffmpeg` locally, without performance loss.
-- Support full video normalization parameters, including pixel format and color space.
-- Task queue, with automatic hang-up interrupt.
-- With task schedule, easily plan your transcoding time.
-- Bulk import & Global settings.
-- GBM task prediction, more precise and lightly.
-- AAutomatic Speech Recognition (ASR) by whisper.cpp and translation by llm (support openai API, mlx and llama).utomatic Speech Recognition & Translation.
+| Deployment | Docker Hub | GitHub Container Registry | Compose |
+| --- | --- | --- | --- |
+| Manager with one built-in FFmpeg worker | `starstreammm/svtav1ui:aio` | `ghcr.io/starstreammm/svtav1ui:aio` | [aio.yml](docker/compose/aio.yml) |
+| Manager with separate workers | `starstreammm/svtav1ui:manager` | `ghcr.io/starstreammm/svtav1ui:manager` | [manager.yml](docker/compose/manager.yml) |
 
-### Upgrade to V4
+The [worker template](docker/compose/worker.yml) runs **only** an FFmpeg worker. Its images are `starstreammm/svtav1ui:worker` and `ghcr.io/starstreammm/svtav1ui:worker`. Each worker needs its own identity volume.
 
-In the all-new version 4, the database structure and program data path has been changed.
+Both registries use the same tags for Linux AMD64 and ARM64. `latest` aliases `aio`. To pin a release, append the full Git tag to the role, for example `manager-v5.0.0`. Prereleases receive versioned tags only. See [deployment and releases](docs/13_deployment.md) for volumes, upgrades and supported worker platforms. [Local manager runs](#local-manager-for-testing-and-debugging-only) are for testing and debugging only.
 
-Thus, if you want to upgrade to v4, the recommanded steps are totally uninstall the V3 and do a completely reinstall.
+## Docker Compose
 
-If you truly want to save the history (which used for ETA Model), you can do an manully update.
+Run commands from the repository root. Set `MEDIA_DIR` on each host to the local path of the same shared storage. The default, `./media` next to each Compose file, does **not** share files across machines. All templates mount the directory at `/media`, so use paths such as `/media/film.mkv` in the WebUI.
 
-1. Find the `config.db`.
-2. Delete all the tables except `history`.
-3. Rename the `history` table to `video_history`.
-4. Move the `config.db` to `data/`.
+The images use [statically built media tools](docs/15_ffmpeg.md): FFprobe on the manager, FFmpeg on the worker and both in AIO. **No image includes Whisper or inference plugins.** For transcription or local translation, [pair a native worker](#pair-a-worker) with the appropriate tools. Manager-side API translation does not require a plugin.
 
-## Installations
+### One container
 
-### 0. Install Python
-
-> [!IMPORTANT]
->
-> We do not recommend using 3.14.7 on MacOS as the task pause&resume function will face an uncoverable crash. See [here](https://github.com/python/cpython/issues/158287).
->
-> This doesn't effect Windows. Not tested on Linux.
-
-### 1. Install FFmpeg
-
-Follow the instruction from [ffmpeg.org](https://ffmpeg.org).
-
-### 2. Install Api
-
-- Download the [latest release](https://github.com/starstreammm/svtav1UI/releases/latest/download/backend.tar.gz).
-- Unzip the file:
-
-```bash
-tar -xzf backend.tar.gz
-cd backend
+```sh
+docker compose -f docker/compose/aio.yml up -d
 ```
 
-- Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then sync the core dependencies:
+On first start, AIO automatically pairs the local worker as **This device**. Open [the dashboard](http://127.0.0.1:38889), review the worker in **Device** and select **Save and start**. Restarts preserve its identity and any changes to its name.
 
-```bash
-uv sync
+### Separate manager and worker
+
+Start the manager **instead of** AIO. They publish the same ports.
+
+```sh
+docker compose -f docker/compose/manager.yml up -d
 ```
 
-The optional LLM packages are not installed by default. To enable translation, choose the extras described in step 6.
+On the manager host, open [the dashboard](http://127.0.0.1:38889) and select **Device → Add device**. Enter the manager address as seen from the worker container and select **Copy token**. Replace `TOKEN` below with that value. Keep the dialog open until pairing succeeds. Cancel invalidates the token.
 
-- Run Api from the directory containing `pyproject.toml`:
+**On another host**, enter the manager’s reachable hostname or IP, without a scheme, port or path. After pairing succeeds, press Ctrl+C to stop the foreground worker, then run the second command. The named volume keeps the identity after the temporary container exits.
 
-```bash
-uv run python src/main.py
+```sh
+docker compose -f docker/compose/worker.yml run --rm worker pair TOKEN
+docker compose -f docker/compose/worker.yml up -d
 ```
 
-### 3. Install Docker
+**On the same host**, enter the Compose service name `manager` instead of `localhost` before copying the token. As above, stop the foreground worker after pairing, then start the service:
 
-Docker Hub
-
-```bash
-docker run -d -p 8889:80 starstreammm/stvav1ui:latest
+```sh
+docker compose -f docker/compose/manager.yml -f docker/compose/worker.yml run --rm worker pair TOKEN
+docker compose -f docker/compose/manager.yml -f docker/compose/worker.yml up -d
 ```
 
-Github
+Review the worker's paths in **Device** and select **Save and start**. On subsequent starts, use only the corresponding `up -d` command.
 
-```bash
-docker run -d -p 8889:80 ghcr.io/starstreammm/svtav1ui:latest
+### Network access
+
+The Compose templates serve the WebUI and API over HTTP only at [http://127.0.0.1:38889](http://127.0.0.1:38889). There is no login. Keep the loopback binding and use an authenticated HTTPS reverse proxy for remote access.
+
+Workers need TCP **33300** for enrollment and **33301** for authenticated connections. nginx passes TLS through to the manager, which creates its own [fleet CA](docs/12_fleet_ca.md). See [network routing](docs/13_deployment.md#network-routing).
+
+### Manager data
+
+Use one manager per database. The manager stores `queue-v7.sqlite3` and the private fleet CA `authority.pem` together in `/app/manager/data`. Compose uses `aio-data` for AIO and `manager-data` for the standalone manager. Back up the stopped manager's volume before upgrading. Keep it private and separate from shared media.
+
+**Upgrading:** The manager initializes an empty database in one transaction. It does not patch a populated schema. On first start with an empty v7 database, the manager copies an existing v6 database in one transaction, including registrations, settings, the UID sequence, queues, history and ETA models. Keep the same CA and worker identities. The v6 file remains untouched; allow space for both copies and do not run the old manager alongside the new one. If moving from a pre-v6 schema, finish outstanding work and record settings before the upgrade. Use matching releases, re-pair workers and restore their configuration. Only for that fresh setup, give AIO a new worker identity volume so first-run pairing runs again.
+
+## Pair a worker
+
+Download a native worker from [GitHub Releases](https://github.com/starstreammm/svtav1UI/releases) or build it from the repository root with stable Rust and a C toolchain. No Python, protoc or model runtime is needed to build the worker. Install only the tools and optional plugins needed on that device.
+
+```sh
+cargo build --locked --release --manifest-path worker/Cargo.toml
+worker/target/release/svt-worker pair -
 ```
 
-### 4. Install libomp
+1. In **Device → Add device**, check the manager address. It defaults to the browser hostname. Use a hostname or IP reachable from the worker. Select **Copy token** and paste it into the prompt from `pair -`, or use **Copy command** for an installed worker. The browser appends `@address` to the manager’s single-use token. Keep the dialog open so it can check for the worker every second and renew the token for 13 seconds. Selecting **Cancel** or opening a new pairing dialog invalidates the previous token.
+2. Pairing opens **Set up device**. Click the device name in the title to edit it. Moving focus away saves the name immediately; clearing it restores the worker’s hostname. Review shared-path rules and worker-local models. The folder buttons browse the connected worker’s directories and `.bin` or `.gguf` files, not the manager’s filesystem. For MLX, select the model folder. Choose **Save and start** to accept tasks. Canceling leaves the worker paused until you complete setup under **More → Settings**.
+3. For later starts, run `svt-worker` or `svt-worker run`. The manager keeps a stable worker UUID and issues a new client certificate and key on reconnect. The worker saves its identity in `svt-worker.json` beside the executable by default, or in `SVT_WORKER_DATA` when set. Use a private, writable directory and never share this file. Older v5 identities are imported from the OS configuration directory on successful renewal.
 
-The XGBoost need `libomp` to function. Some distributions/operating systems may include this component by default.
+In **System**, set one certificate inactivity limit for all workers (1–8,760 hours, default 720). Changes apply from each worker’s last successful contact and never reactivate expired credentials. Each successful contact resets the deadline, even while dispatch is paused. If the worker misses the deadline, start it and click **Confirm** on its device card. The worker retries automatically. Approval is valid for five minutes and preserves the UUID, rules and model settings.
 
-#### MacOS
+If the manager no longer has the worker record, the foreground worker prompts for a new one-time token. Pairing creates a new UUID, replaces the saved credentials, refreshes inventory and starts with default settings, paused. For a background worker, run `svt-worker pair TOKEN -d` in a terminal. Also pair explicitly if the manager's certificate authority changed or the underlying TLS certificate is no longer valid.
 
-```bash
-brew install libomp
+### Worker CLI
+
+| Command | Behavior |
+| --- | --- |
+| `svt-worker --version` | Print the worker version. |
+| `svt-worker -h` or `svt-worker --help` | Show command help. |
+| `svt-worker state` | Read the last known connection state, host, IP, TLS and mTLS ports, UUID, expiry and last contact without connecting. |
+| `svt-worker reset` | Stop the worker first. Review the listed files and type `yes` to delete local credentials, cached state, the background log and any legacy identity in the OS configuration directory. Any other response cancels. |
+| `svt-worker run -d` | Start in the background using the saved host. |
+| `svt-worker pair TOKEN` | Pair and run. Append `-d` to start in the background. |
+| `svt-worker pair TOKEN --port 43300,43301` | Use custom external gRPC ports: enrollment (TLS) first, control (mTLS) second. Both are saved for later use. Defaults: `33300,33301`. |
+| `svt-worker pair -` | Read the same token from stdin instead of putting it in shell history or process arguments. |
+
+Background mode prints the process ID and writes to `svt-worker.log`. The log, status cache (`svt-worker.state`) and process lock (`svt-worker.lock`) share the identity directory. Run only one worker per directory. The worker connects directly to the manager. Background mode leaves one worker process, with no local control server.
+
+Reset is local only. It leaves the manager’s device record, models and media untouched. Pair again with `svt-worker pair -` to register a new device.
+
+**Installed tools** checks automatically during setup. After setup, choose **Device → More → Settings → Check** to look for FFmpeg and whisper-cli on PATH and local LLM plugin files. **Whisper models** appears when whisper-cli is found; **Local inference** appears when a plugin is found. The result also appears under **Info → Software**. This does not run tools, load models or change task eligibility.
+
+Install only the tools the device needs:
+
+- **Video and photos:** FFmpeg on PATH with libsvtav1 and zscale, AAC for video and the AVIF muxer for photos. Video output is MP4. Photos use SVT-AV1 still-picture mode.
+- **Generate subtitles:** FFmpeg (for mono 16 kHz audio) and whisper.cpp's `whisper-cli` on PATH. Set the ASR model and optional VAD model on the device card. Select CPU, a detected GPU backend, or NPU with an OpenVINO-enabled whisper-cli, compatible encoder and NPU runtime. Use **System → Recheck functions** after installing tools.
+- **Translate subtitles:** Configure a local plugin and model on a paired worker, or choose **Add virtual device** from the **Device** menu shown when you hover over **Add device** or tap the arrow beside it. Enter a name, OpenAI-compatible base URL (including any /v1 prefix), API key and model ID. Only the manager calls the API, sending subtitle text to the provider. Choose a local worker for private inference.
+
+The first configured LLM worker becomes the **Default worker** in **Translation**. This default applies to translations after transcription and is preselected in **Translate**. Choose another **LLM worker** for a batch without changing the default. Tasks assigned to an offline or paused worker wait for it to reconnect or resume. Edit a waiting task to reassign it.
+
+### Shared paths
+
+Enter manager-side paths in task dialogs. For example, a normal rule with find `/mnt/media/` and replace `/Volumes/Media/` maps `/mnt/media/film.mp4` to `/Volumes/Media/film.mp4`. A regular rule with find `^/mnt/([^/]+)/` and replace `/Volumes/\1/` uses Python regex syntax. Do not use slash-delimited replacements or /g flags.
+
+The manager rewrites inputs, final output paths and staging paths at dispatch. **Longest first** chooses the longest actual matched prefix; ties use list order. **Manual** takes the first match in the displayed order. Only one rule applies. Unmatched paths stay unchanged. Model paths are local to each device and never rewritten.
+
+Before a physical worker starts, the manager reads each original input and the worker reads its mapped path. Both compute SHA-256 over the entire file. The dashboard shows **Checking inputs** during this step. A missing or unreadable file or a checksum mismatch sends the whole task directly to **Failed**, without automatic retries. Check the mounts and path rules before retrying. Upgrade the manager and workers together: workers without input-check support cannot run tasks. For API translations, only the manager reads the SRT.
+
+### Inference plugins
+
+The worker looks in its **current working directory** for the exact platform filenames. On macOS these are `./libsvt_llama.dylib` and `./libsvt_mlx.dylib`. For llama.cpp on Linux use `./libsvt_llama.so`, and on Windows use `.\svt_llama.dll`. Launch from a trusted directory: the worker loads both libraries if present and reports each usable backend to the manager. Choose one under **Device → More → Settings → Local inference**.
+
+For a prebuilt worker, extract the matching [release archives](./docs/13_deployment.md#native-release-archives) into the directory you launch it from. Keep `mlx.metallib` next to the MLX library. To download a shader for your Mac, run `sh download-mlx-metallib.sh` there. The script is included in the MLX archive and available separately on the GitHub release. It verifies the download and installs the shader and license without Python or Xcode.
+
+Build either backend independently. llama.cpp needs CMake, a C++ toolchain and libclang. MLX needs Apple silicon, macOS 14+ and Swift 6.3+.
+
+The `mlx` command downloads the precompiled shader for the build host's macOS version from Apple's [mlx-metal release on PyPI](https://pypi.org/project/mlx-metal/0.32.4/), verifies the wheel's SHA-256 and builds the plugin with SwiftPM. No Metal compiler or Python installation is needed.
+
+```sh
+./inference/build.sh llama
+./inference/build.sh mlx
+cd inference/plugins
+../../worker/target/release/svt-worker
 ```
 
-#### Linux/Windows
+Include `MLX-LICENSE` when redistributing the downloaded shader. Use a GGUF file with a chat template for llama.cpp or a local MLX model directory including tokenizer and weights for MLX. See [the versioned C ABI](./inference/svt.h) for the streaming and cancellation contract. Restart after replacing a loaded library.
 
-Search for it.
+## Task lifecycle
 
-### 5. (Optional) Install Whisper.cpp
+Under **Add task**, choose **Video**, **Photo** or **Translate**. Video and Photo require an active worker. Translate only needs a configured LLM worker, even if it is offline. **Video** also opens for subtitle-only work when only Whisper is active. In the video editor, enable **Generate Subtitles**, choose a source language and optionally a translation language. Turn on **Generate Subtitles Only** to skip encoding. Recognition always precedes matching video work. Once the original SRT is published, video and translation may run independently. On Waiting, Completed and Failed, hover over or click the filter icon to match any combination of Video, Photo, Subtitle and Translate tags. Select **All tasks** to reset. Translations have a separate queue.
 
-The ASR function is base on it.
+New video and photo tasks load the manager’s transcode defaults. Edits and retries start with the task’s saved settings. Changes in these editors apply to the task, not the defaults. **Batch Rename** previews output names for selected rows without renaming source files. See [task editors](docs/03_app_insert.md) for details.
 
-To install, follow the instructions at [Whisper.cpp](https://github.com/ggml-org/whisper.cpp).
+Click a task row for full paths and worker details. Drag a waiting row to reorder it or use **Move to top**. Both waiting lists show the earliest estimated local finish for the queued stage, including work ahead. Completed and Failed show actual finish times. Deleting history does not delete files. Use **System → Hide folder prefixes** to shorten paths in the lists without changing worker mappings.
 
-### 6. (Optional) Install LLM packages
+Audio extraction and Whisper stay on one worker. FFmpeg and CPU recognition run serially. GPU or OpenVINO NPU recognition can overlap another encode only after extraction. A local LLM owns its worker until unloaded. The manager uses [duration estimates and online scheduling](docs/14_eta_scheduling.md); a dash means no timing estimate yet.
 
-Choose one or more [uv extras](https://docs.astral.sh/uv/concepts/projects/sync/#syncing-optional-dependencies) defined in `pyproject.toml`. Run these commands from the directory containing `pyproject.toml`.
+Click **Pause** to suspend processing at the next heartbeat, or hover over it to choose **Pause after current work**. Virtual devices and workers running local LLM inference only support the latter option from the card. Click **Play** to resume. For workers started with `-d`, choose **More → Stop worker** and confirm to exit the process. Start it again on the worker host with `svt-worker run -d`; no new pairing is needed. Stop foreground workers with Ctrl+C. Only virtual devices use **Offline** and **Bring online**. Stopping a worker, taking a virtual device offline, losing contact (12 seconds) or restarting the manager returns unfinished tasks to waiting.
 
-For OpenAI-compatible APIs (`openai`):
+The alarm schedules a one-time pause in local time. The scheduler skips tasks expected to overrun it. At the alarm, no new work starts. The device stays online and pauses once all running tasks finish or you cancel them. Cancel instead sends work to Failed. Retry or discard failed recognition to unblock a matching video.
 
-```bash
-uv sync --extra openai
-uv run --extra openai python src/main.py
+Workers write hidden, per-attempt files on shared storage. The manager checks outputs before publishing them and enforces overwrite policy. **Source deletion is on by default for video and photo jobs.** To keep originals, turn off **Delete Source File** in **System** or in the task editor before submitting. The manager deletes eligible sources only after successful publication.
+
+## Local manager for testing and debugging only
+
+Use an isolated checkout and disposable media. Stop any Compose manager on the same ports first. From the repository root, install uv and FFprobe, then start one API process in the first terminal.
+
+```sh
+uv sync --locked
+uv run --locked -m manager
 ```
 
-For MLX on Apple Silicon Macs (`mlx`):
+The local manager uses `manager/data/` in this checkout. Uvicorn serves the API at `http://127.0.0.1:38888/web/`. The worker listeners bind directly to TCP 33300 and 33301. Keep them on a trusted network.
 
-```bash
-uv sync --extra mlx
-uv run --extra mlx python src/main.py
+To preview the UI with sample devices, waiting and running tasks, completed and failed jobs, and ETA history, use this **instead of** the normal manager command:
+
+```sh
+uv run --locked -m manager --test
 ```
 
-For local models through llama.cpp (`llama`):
+The `--test` option refuses to start if either the v6 or v7 database already exists in `manager/data/`. Use a fresh checkout rather than deleting a real queue. The database and fleet CA live only in memory. No jobs are dispatched, no translation providers are called, and no ETA models are trained. Stopping the manager discards the in-memory state, but filesystem operations such as creating directories still affect real files.
 
-```bash
-uv sync --extra llama
-uv run --extra llama python src/main.py
+In a second terminal, use Node.js 24 and npm to start the WebUI.
+
+```sh
+npm ci
+npm run dev
 ```
 
-To enable multiple backends, repeat `--extra`, for example `uv sync --extra openai --extra llama`. Use the same extras when running the API. Include every extra you want to keep whenever you run `uv sync`, because it removes packages that are not selected.
-
-## Links
-
-FFmpeg: [https://ffmpeg.org](https://ffmpeg.org)
-
-SVT-AV1 Encoder: [https://gitlab.com/AOMediaCodec/SVT-AV1/](https://gitlab.com/AOMediaCodec/SVT-AV1/)
-
-MUI: [https://mui.com/material-ui/](https://mui.com/material-ui/)
+Open [http://localhost:38889](http://localhost:38889). Vite proxies `/web` to Uvicorn. See the [developer guide](docs/00_app_overview.md) for the repository map and [API walkthrough](docs/11_api_walkthrough.md) for the task flow.

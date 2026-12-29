@@ -1,0 +1,139 @@
+.task-dialog {
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.task-identity {
+    display: block;
+    margin-top: 0.25rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--mui-palette-text-secondary);
+}
+
+.task-island,
+.task-overview {
+    padding: clamp(1rem, 2vw, 1.5rem);
+    container-type: inline-size;
+}
+
+.task-island {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+}
+
+.task-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(8.5rem, 100%), 1fr));
+    gap: 1rem;
+    margin: 0;
+}
+
+.task-fields .full {
+    grid-column: 1 / -1;
+}
+
+.task-fields dt {
+    font-size: 0.8125rem;
+    line-height: 1.4;
+    color: var(--mui-palette-text-secondary);
+}
+
+.task-fields dd {
+    margin: 0.2rem 0 0;
+    font-size: 0.9375rem;
+    font-weight: 550;
+    line-height: 1.4;
+}
+
+.task-fields .full dd {
+    font:
+        0.8125rem/1.55 ui-monospace,
+        monospace;
+}
+
+.task-overview .task-fields dd {
+    font-weight: 650;
+    font-size: 1rem;
+}
+
+.task-island :not(h3) + .task-fields,
+.task-file + .task-file {
+    padding-top: 1rem;
+    border-top: 1px solid var(--mui-palette-divider);
+}
+
+.task-file-path {
+    display: block;
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    color: var(--mui-palette-text-secondary);
+}
+
+.task-file-path strong {
+    display: block;
+    color: var(--mui-palette-text-primary);
+    font-size: 1rem;
+    font-weight: 650;
+}
+
+.task-file summary {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    list-style: none;
+    cursor: pointer;
+    border-radius: 6px;
+}
+
+.task-file summary::-webkit-details-marker {
+    display: none;
+}
+
+.task-file summary:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 4px;
+}
+
+.task-file-number {
+    background: rgba(var(--mui-palette-primary-mainChannel) / 0.22);
+    border-radius: 8px;
+    font-size: 0.8125rem;
+    font-weight: 650;
+    line-height: 1.875rem;
+    min-width: 1.875rem;
+    text-align: center;
+}
+
+.task-file summary svg {
+    margin-left: auto;
+    color: var(--mui-palette-text-secondary);
+}
+
+.task-file[open] summary {
+    margin-bottom: 1rem;
+}
+
+.task-file[open] summary svg {
+    transform: rotate(180deg);
+}
+
+@container (min-width: 48rem) {
+    .task-island h3 + .task-fields {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+
+    .task-overview .task-fields {
+        grid-template-columns: 1.4fr 1fr 1.4fr auto;
+    }
+
+    .task-overview .task-fields:has(> :nth-child(5)) {
+        grid-template-columns: 1.4fr 1fr 1.4fr 1fr auto;
+    }
+
+    .task-overview .task-fields > div + div {
+        border-inline-start: 1px solid var(--mui-palette-divider);
+        padding-inline-start: 1.25rem;
+    }
+}

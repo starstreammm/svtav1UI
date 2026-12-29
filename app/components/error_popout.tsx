@@ -3,7 +3,7 @@ import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
 import { enqueueSnackbar, closeSnackbar, type VariantType } from "notistack";
 import { HTTPError, TimeoutError } from "ky";
 
-export let openMsg = true;
+let openMsg = true;
 
 export function pushMsg(
     text: string,
@@ -107,13 +107,9 @@ export function pushError(error: unknown, prefix = "") {
     pushMsg(finalText, "error");
 }
 
-export function clearAllMsg() {
-    closeSnackbar();
-}
-
 export function setOpenMsg(open: boolean) {
-    if (openMsg === false && open === true) {
-        clearAllMsg();
+    if (!openMsg && open) {
+        closeSnackbar();
     }
     openMsg = open;
 }

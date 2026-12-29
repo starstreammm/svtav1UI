@@ -1,0 +1,47 @@
+.task-arrow {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    max-width: 33vw;
+    margin-inline: auto;
+    height: 100%;
+    overflow: visible;
+    color: var(--mui-palette-secondary-main);
+}
+
+.task-arrow[data-state="completed"] {
+    color: var(--mui-palette-success-main);
+}
+
+.task-arrow[data-state="failed"] {
+    color: var(--mui-palette-error-main);
+}
+
+.task-arrow-glow {
+    display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .task-arrow[data-state="waiting"] .task-arrow-base {
+        opacity: 0.3;
+    }
+
+    .task-arrow-glow {
+        display: inline;
+        filter: drop-shadow(0 0 2px currentColor) drop-shadow(0 0 3px currentColor);
+    }
+
+    .task-arrow-trail {
+        animation: task-arrow-travel 2.1s linear infinite;
+    }
+}
+
+@keyframes task-arrow-travel {
+    from {
+        transform: translateX(-64px);
+    }
+    96%,
+    100% {
+        transform: translateX(100%);
+    }
+}

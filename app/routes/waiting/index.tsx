@@ -1,248 +1,184 @@
-import {
-    Box,
-    TableBody,
-    TableCell,
-    TableHead,
-    TableRow,
-    IconButton,
-    Tooltip,
-    Switch,
-} from '@mui/material';
-import BlurOnRoundedIcon from '@mui/icons-material/BlurOnRounded';
-import DeleteForeverRoundedIcon from '@mui/icons-material/DeleteForeverRounded';
-import EditRoundedIcon from '@mui/icons-material/EditRounded';
-import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded';
-import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded';
-import VerticalAlignTopRoundedIcon from '@mui/icons-material/VerticalAlignTopRounded';
+import { FormControlLabel, IconButton, Switch, Tooltip } from "@mui/material";
+import Edit from "@mui/icons-material/EditRounded";
+import MoveTop from "@mui/icons-material/VerticalAlignTopRounded";
+import { useState, useRef } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { DragDropProvider } from "@dnd-kit/react";
+import { isSortable, useSortable } from "@dnd-kit/react/sortable";
 
-import { useEffect, useState, Fragment, type Dispatch, type SetStateAction, useRef } from 'react';
-
-import { DragDropProvider } from '@dnd-kit/react';
-import { useSortable } from '@dnd-kit/react/sortable';
-
-import type { ApiWaiting } from "~/models/waiting";
+import type { ApiWaiting, LLMWaiting } from "~/models/waiting";
 import useLocalStorage from "~/hooks/storage";
-import { EtaText, getEta } from "~/hooks/eta";
-import { NoContent } from "~/components/no_content";
-import { TableListContainer } from "~/components/frame";
-import { ImageWaitingDetails, VideoWaitingDetails } from "./details";
+import { TaskDialog, TaskList, TaskRow } from "~/components/task_list";
+import { WaitingDetails } from "./details";
 import ImageInsert from "~/insert/image";
 import VideoInsert from "~/insert/video";
-import { deleteWaitingItem, fetchWaitingList, resortWaitingItem, type ApiSort, throttle } from "./function";
-import { formatBytes } from '~/components/task_info';
+import LLMInsert from "~/insert/llm";
+import { deleteWaitingItem, fetchWaitingList, resortWaitingItem } from "./function";
 
-
+type WaitingTask = ApiWaiting | LLMWaiting;
 
 export default function Waiting() {
-    const [scrollTop, setScrollTop] = useLocalStorage("scrollTop", true, "local");
-    const tableRef = useRef<HTMLTableElement>(null);
+    return <WaitingQueue translations={false} />;
+}
 
-    const [totalEta, setTotalEta] = useState<number>(0);
-    const [waitingInfo, setWaitingInfo] = useState<ApiWaiting[]>([]);
-    const [editing, setEditing] = useState<ApiWaiting | null>(null);
-    const [extend, setExtend] = useState<number | null>(null);
+export function WaitingQueue({ translations }: { translations: boolean }) {
+    const [scrollTop, setScrollTop] = useLocalStorage("scrollTop", true);
+    const list = useRef<HTMLDivElement>(null);
+    const client = useQueryClient();
+    const [dragging, setDragging] = useState(false);
+    const [editing, setEditing] = useState<WaitingTask | null>(null);
+    const [details, setDetails] = useState<{ task: WaitingTask; position: number } | null>(null);
+    const path = translations ? "task/waiting/llm" : "task/waiting";
+    const queryKey = [path];
+    const { data, isError, refetch } = useQuery<WaitingTask[]>({
+        queryKey,
+        queryFn: () => fetchWaitingList(path),
+        enabled: !editing && !dragging,
+        refetchInterval: 5000,
+        retry: false,
+    });
+    const tasks = data ?? [];
+    const remove = useMutation({ mutationFn: deleteWaitingItem, onSettled: () => refetch() });
+    const reorder = useMutation({
+        mutationFn: ({ order, index }: { order: WaitingTask[]; index: number }) =>
+            resortWaitingItem({
+                uid: order[index].uid,
+                last: order[index - 1]?.uid,
+                next: order[index + 1]?.uid,
+            }),
+        onSuccess: (_, { order, index }) => {
+            client.setQueryData(queryKey, order);
+            if (index === 0 && scrollTop) {
+                const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+                list.current?.scrollTo({ top: 0, behavior: reduced ? "instant" : "smooth" });
+            }
+        },
+        onSettled: () => refetch(),
+    });
 
-    const resortTask = (oldIndex: number, newIndex: number) => {
-        if (oldIndex === newIndex) return;
-
-        const newArr = [...waitingInfo];
-        const [item] = newArr.splice(oldIndex, 1);
-        newArr.splice(newIndex, 0, item);
-
-        const sortDetail: ApiSort = {
-            uid: item.uid ?? -1,
-            last: newArr[newIndex - 1]?.uid,
-            next: newArr[newIndex + 1]?.uid,
-        };
-
-        resortWaitingItem(sortDetail)
-            .then(() => {
-                const scrollY = tableRef.current?.scrollTop ?? 0;
-                setWaitingInfo(newArr);
-                requestAnimationFrame(() => tableRef.current?.scrollTo({
-                    top: scrollTop ? 0 : scrollY,
-                    behavior: scrollTop ? "smooth" : "instant",
-                }));
-            })
+    function move(task: WaitingTask, index: number) {
+        const from = tasks.indexOf(task);
+        if (from < 0 || index < 0 || from === index || reorder.isPending) return;
+        const order = [...tasks];
+        order.splice(from, 1);
+        order.splice(index, 0, task);
+        reorder.mutate({ order, index });
     }
 
-    const refreshList = () => fetchWaitingList().then(setWaitingInfo);
-    const refreshOnHover = throttle(refreshList, 3000);
-    const onSaved = () => {
-        setEditing(null);
-        refreshList();
+    const editor = {
+        onCancel: () => setEditing(null),
+        onClose: () => {
+            setEditing(null);
+            refetch();
+        },
     };
 
-    useEffect(() => { refreshList(); }, []);
-
-
-
-    if (waitingInfo.length === 0) { return (<NoContent title="waiting" />); }
-
     return (
-        <TableListContainer ref={tableRef}>
-            {editing?.type === "video" &&
-                <VideoInsert edit_task={editing} onClose={onSaved} onCancel={() => setEditing(null)} />
-            }
-            {editing?.type === "image" &&
-                <ImageInsert edit_task={editing} onClose={onSaved} onCancel={() => setEditing(null)} />
-            }
-            <TableHead>
-                <TableRow>
-                    <TableCell align='center' className="no-wrap">UID</TableCell>
-                    <TableCell className="col-1">Input</TableCell>
-                    <TableCell className="col-2">Output</TableCell>
-                    <TableCell align='center' className="no-wrap">
-                        <EtaText eta={totalEta} title="Total ETA: " />
-                    </TableCell>
-                    <TableCell align='center' className="no-wrap">Retry</TableCell>
-                    <TableCell align='center' className="no-wrap">
-                        <Tooltip title="Auto scroll to top when move task to top." placement="top" arrow>
-                            <Switch checked={scrollTop} onChange={(_, v) => setScrollTop(v)} />
-                        </Tooltip>
-                    </TableCell>
-                </TableRow>
-            </TableHead>
-            <TableBody>
-                <DragDropProvider
-                    onDragEnd={({ operation }) => {
-                        // @ts-ignore
-                        const newIndex = operation.source?.index;
-                        // @ts-ignore
-                        const oldIndex = operation.source?.initialIndex;
-
-                        if (newIndex === undefined || oldIndex === undefined || newIndex === oldIndex) return;
-
-                        resortTask(oldIndex, newIndex);
-                    }}
-                    onDragStart={() => setExtend(null)}
-                >
-                    {waitingInfo.map((task, index) => (
-                        <Fragment key={task.uid}>
+        <>
+            {editing &&
+                (editing.type === "llm" ? (
+                    <LLMInsert edit_task={editing} {...editor} />
+                ) : editing.type === "photo" ? (
+                    <ImageInsert edit_task={editing} {...editor} />
+                ) : (
+                    <VideoInsert edit_task={editing} {...editor} />
+                ))}
+            {details && (
+                <TaskDialog task={details.task} position={details.position} onClose={() => setDetails(null)}>
+                    <WaitingDetails task={details.task} />
+                </TaskDialog>
+            )}
+            <TaskList
+                title={translations ? "Translations" : "Waiting"}
+                tasks={data}
+                filterable={!translations}
+                error={isError}
+                scrollRef={list}
+                controls={
+                    <FormControlLabel
+                        label="Scroll to top"
+                        control={<Switch checked={scrollTop} onChange={(_, value) => setScrollTop(value)} />}
+                    />
+                }
+            >
+                {(visible) => (
+                    <DragDropProvider
+                        onDragStart={() => setDragging(true)}
+                        onDragEnd={({ operation, canceled }) => {
+                            setDragging(false);
+                            const { source } = operation;
+                            if (canceled || !isSortable(source) || source.index === source.initialIndex)
+                                return;
+                            move(visible[source.initialIndex], tasks.indexOf(visible[source.index]));
+                        }}
+                    >
+                        {visible.map((task, index) => (
                             <SortableWaitingItem
+                                key={task.uid}
                                 task={task}
                                 index={index}
-                                onClick={() => setExtend((prev) => (prev === task.uid ? null : task.uid))}
-                                onRefresh={refreshOnHover}
+                                onOpen={() => setDetails({ task, position: index + 1 })}
                                 onEdit={() => setEditing(task)}
-                                onMoveTop={() => resortTask(index, 0)}
-                                onDelete={() => {
-                                    deleteWaitingItem(task.uid)
-                                        .then(() => setWaitingInfo((prev) => prev.filter((t) => t.uid !== task.uid)))
-                                }}
-                                extend={extend === task.uid}
-                                setTotalEta={setTotalEta}
+                                onMoveTop={() => move(task, 0)}
+                                onDelete={() => remove.mutate(task.uid)}
+                                first={task === tasks[0]}
+                                pending={reorder.isPending}
                             />
-                            {task.type === "image"
-                                ? <ImageWaitingDetails task={task} extend={extend === task.uid} />
-                                : <VideoWaitingDetails task={task} extend={extend === task.uid} />
-                            }
-                        </Fragment>
-                    ))}
-                </DragDropProvider>
-            </TableBody>
-        </TableListContainer>
+                        ))}
+                    </DragDropProvider>
+                )}
+            </TaskList>
+        </>
     );
 }
 
-
-
-function SortableWaitingItem({ task, index, onClick, onRefresh, onEdit, onMoveTop, onDelete, extend, setTotalEta }: {
-    task: ApiWaiting;
+function SortableWaitingItem({
+    task,
+    index,
+    onOpen,
+    onEdit,
+    onMoveTop,
+    onDelete,
+    first,
+    pending,
+}: {
+    task: WaitingTask;
     index: number;
-    onClick: () => void;
-    onRefresh: () => void;
+    onOpen: () => void;
     onEdit: () => void;
     onMoveTop: () => void;
     onDelete: () => void;
-    extend?: boolean;
-    setTotalEta: Dispatch<SetStateAction<number>>;
+    first: boolean;
+    pending: boolean;
 }) {
-    const { ref, handleRef } = useSortable({ id: task.uid || -1, index });
-    const [eta, setEta] = useState<number>(-1);
-
-    useEffect(() => {
-        let active = true;
-        getEta(task.eta).then(value => {
-            if (active) setEta(value);
-        });
-        return () => { active = false; };
-    }, [task.eta]);
-
-    useEffect(() => {
-        if (eta <= 0) return;
-        setTotalEta(total => total + eta);
-        return () => setTotalEta(total => total - eta);
-    }, [eta, setTotalEta]);
-
+    const { ref } = useSortable({ id: task.uid, index, disabled: pending });
     return (
-        <TableRow ref={ref} hover onClick={onClick}>
-            <TableCell align='center' className="no-wrap">{task.uid}</TableCell>
-            <TableCell className="col-1">
-                {task.type === "video" || task.input.length < 3
-                    ? task.input.map((file) => file.path.split("/").pop()).join(", ")
-                    : `${task.input.length} images (${formatBytes(task.input.reduce((acc, file) => acc + file.size, 0))})`
-                }
-            </TableCell>
-            <TableCell className="col-2">{task.output}</TableCell>
-            <TableCell align='center' className="no-wrap">
-                <EtaText eta={eta} />
-            </TableCell>
-            <TableCell align='center' className="no-wrap">
-                {task.retry}
-            </TableCell>
-            <TableCell align='center' className="no-wrap">
-                <Box sx={{
-                    display: "flex",
-                    flexDirection: "row",
-                    alignContent: "center",
-                    justifyContent: "center",
-                    width: "100%",
-                    gap: 1,
-                }}>
-                    <IconButton
-                        color="error"
-                        onMouseEnter={onRefresh}
-                        onClick={(e) => {
-                            e.stopPropagation();
-                            onDelete();
-                        }}
-                    >
-                        <DeleteForeverRoundedIcon />
-                    </IconButton>
-                    <Tooltip title="Edit Task" placement="bottom">
-                        <IconButton aria-label="Edit task" onClick={(event) => {
-                            event.stopPropagation();
-                            onEdit();
-                        }}>
-                            <EditRoundedIcon />
+        <TaskRow
+            ref={ref}
+            position={index + 1}
+            task={task}
+            onOpen={onOpen}
+            onDelete={onDelete}
+            actions={
+                <>
+                    <Tooltip title="Move to top">
+                        <span>
+                            <IconButton
+                                aria-label="Move to top"
+                                disabled={first || pending}
+                                onClick={onMoveTop}
+                            >
+                                <MoveTop />
+                            </IconButton>
+                        </span>
+                    </Tooltip>
+                    <Tooltip title="Edit task">
+                        <IconButton aria-label="Edit task" onClick={onEdit}>
+                            <Edit />
                         </IconButton>
                     </Tooltip>
-                    <Tooltip title="Move to Top" placement="bottom">
-                        <IconButton
-                            onMouseEnter={onRefresh}
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                onMoveTop();
-                            }}
-                        >
-                            <VerticalAlignTopRoundedIcon />
-                        </IconButton>
-                    </Tooltip>
-                    <Tooltip title="Drag to reorder" placement="bottom">
-                        <IconButton
-                            ref={handleRef}
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onMouseEnter={onRefresh}
-                        >
-                            <BlurOnRoundedIcon />
-                        </IconButton>
-                    </Tooltip>
-                    <IconButton disableRipple>
-                        {extend ? <ExpandLessRoundedIcon /> : <ExpandMoreRoundedIcon />}
-                    </IconButton>
-                </Box>
-            </TableCell>
-        </TableRow>
+                </>
+            }
+        />
     );
 }

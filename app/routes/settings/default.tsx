@@ -1,25 +1,23 @@
-import type { TranscodeSettings, TranslatorSettings } from "~/models/settings";
+import type { LLMSettings, SystemSettings, TranscodeSettings, WhisperSettings } from "~/models/settings";
 
 export const defaultLLMConfig = {
-    llm_type: "openai-api" as "openai-api" | "llama.cpp" | "mlx",
-    llm_key: null,
+    default_worker_id: null,
     max_tokens: 8000,
     max_input: 330,
     prompt: [
         {
-            "role": "user",
-            "content": `You are a professional and accurate translator.
+            role: "system",
+            content: `You are a professional and accurate translator.
 You will receive a multi-line text, and then tranlate it to the target language line-by-line.
 The multi-line text is provided for you to understand the context only.
 Do not infer or guess the meaning of the text.
-Start output the translation with a line 'Singal: yyytttqqq.'.`
-        }
+Start output the translation with a line 'Singal: yyytttqqq.'.`,
+        },
     ],
-    temperature: 0.13
-};
+    temperature: 0.13,
+} satisfies LLMSettings;
 
 export const defaultWhisperConfig = {
-    asr_model: null,
     max_length_segment: 38,
     voice_temperature: 0,
     no_speech_threshold: 0.5,
@@ -32,21 +30,19 @@ export const defaultWhisperConfig = {
     voice_speech_duration: 30,
     voice_minimum_silence_duration: 300,
     voice_threshold: 0.63,
-    vad_model: null,
-};
-
-export const defaultTranslatorConfig = {
-    ...defaultLLMConfig,
-    ...defaultWhisperConfig,
-} satisfies TranslatorSettings;
-
-
+} satisfies WhisperSettings;
 
 export const defaultSystemConfig = {
+    expiry_hours: 720,
+    prefix_mode: "longest first",
+    hidden_prefixes: [],
+} satisfies SystemSettings;
+
+export const defaultTaskConfig = {
     overwrite: false,
     delete_source: true,
     retry: 3,
-};
+} satisfies Pick<TranscodeSettings, "overwrite" | "delete_source" | "retry">;
 
 export const defaultTranConfig = {
     preset: 6,
@@ -60,9 +56,4 @@ export const defaultTranConfig = {
     scd: true,
     crf: 6,
     cpu_used: 3,
-};
-
-export const defaultTranscodeConfig = {
-    ...defaultSystemConfig,
-    ...defaultTranConfig,
-} satisfies TranscodeSettings;
+} satisfies Omit<TranscodeSettings, keyof typeof defaultTaskConfig>;

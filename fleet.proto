@@ -1,0 +1,12 @@
+syntax = "proto3";
+package svt.v5;
+
+// JSON envelopes, wire-compatible with google.protobuf.StringValue.
+// The manager validates the versioned payloads in manager/models.py.
+message Envelope { string json = 1; }
+
+service Fleet {
+    rpc Enroll(Envelope) returns (Envelope);
+    rpc Refresh(Envelope) returns (Envelope);
+    rpc Heartbeat(Envelope) returns (Envelope);
+}

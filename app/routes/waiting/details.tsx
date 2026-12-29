@@ -1,86 +1,81 @@
-import { Typography } from "@mui/material";
-
-import type { ImageTaskInfo, VideoTaskInfo } from "~/models/task";
-import { ImageArgsComponent, ImageInfoComponent, VideoArgsComponent, VideoInfoComponent } from "~/components/task_info";
+import { LLMCompletedDetails } from "~/routes/completed/details";
+import { videoOutputs, type LLMTaskInfo, type ImageTaskInfo, type VideoTaskInfo } from "~/models/task";
+import { Language } from "~/models/const";
+import {
+    ImageArgsComponent,
+    MediaFiles,
+    TaskFields,
+    TaskPath,
+    VideoArgsComponent,
+} from "~/components/task_info";
 import { GridContainer, GridColumn } from "~/components/frame";
 
-
-
-
-export function ImageWaitingDetails({ task, ...grid }: { task: ImageTaskInfo; extend?: boolean; colSpan?: number }) {
+export function WaitingDetails({
+    task,
+}: {
+    task: ImageTaskInfo | VideoTaskInfo | (LLMTaskInfo & { type: "llm" });
+}) {
+    if (task.type === "llm") return <LLMCompletedDetails task={task} />;
+    const { settings } = task;
+    const encoding = task.type.includes("video");
     return (
-        <GridContainer {...grid}>
-            <GridColumn title="Input Details" size={8}>
-                {task.input.map((file, index) => (
-                    <ImageInfoComponent
-                        key={file.path}
-                        image={file}
-                        index={task.input.length > 1 ? index + 1 : undefined}
+        <GridContainer>
+            <GridColumn title="Input">
+                <MediaFiles files={task.input} />
+            </GridColumn>
+            <GridColumn title="Output">
+                {task.type === "photo" ? (
+                    <>
+                        <TaskPath path={task.output} />
+                        <ImageArgsComponent args={task.args} />
+                    </>
+                ) : (
+                    <>
+                        {videoOutputs(task).map((path) => (
+                            <TaskPath key={path} path={path} />
+                        ))}
+                        {encoding ? (
+                            <VideoArgsComponent task={task.args} />
+                        ) : (
+                            <TaskFields
+                                items={[
+                                    ["Language", task.args.subtitle ? Language[task.args.subtitle] : "—"],
+                                    ["Translate to", task.args.tran ? Language[task.args.tran] : "None"],
+                                    ["Trim start", `${task.args.trim_start}s`],
+                                    ["Trim end", `${task.args.trim_end}s`],
+                                ]}
+                            />
+                        )}
+                    </>
+                )}
+                <TaskFields
+                    items={[
+                        ["Overwrite", settings.overwrite ? "On" : "Off"],
+                        [
+                            "Delete source",
+                            (encoding || task.type === "photo") && settings.delete_source ? "On" : "Off",
+                        ],
+                        ["Retry limit", settings.retry],
+                    ]}
+                />
+            </GridColumn>
+            {encoding && (
+                <GridColumn title="Encoding">
+                    <TaskFields
+                        items={[
+                            ["Preset", settings.preset],
+                            ["Bitrate limit", `${settings.max_bitrate_mb} Mbps`],
+                            ["Keyframe interval", settings.keyint],
+                            ["Lookahead", `${settings.lookahead} frames`],
+                            ["Scene detection", settings.scd ? "On" : "Off"],
+                            ["Overshoot", `${settings.overshoot_pct}%`],
+                            ["Undershoot", `${settings.undershoot_pct}%`],
+                            ["Min section", `${settings.minsection_pct}%`],
+                            ["Max section", `${settings.maxsection_pct}%`],
+                        ]}
                     />
-                ))}
-            </GridColumn>
-            <GridColumn title="Output Set" size={4}>
-                <Typography>
-                    <b>Output Path:</b>
-                </Typography>
-                <Typography sx={{
-                    overflowWrap: "anywhere",
-                    wordBreak: "break-all",
-                    pl: 3,
-                }}>
-                    {task.output}
-                </Typography>
-                <ImageArgsComponent args={task.args} />
-            </GridColumn>
-        </GridContainer>
-    );
-}
-
-export function VideoWaitingDetails({ task, ...grid }: { task: VideoTaskInfo; extend?: boolean; colSpan?: number }) {
-    return (
-        <GridContainer {...grid}>
-            <GridColumn title="Input Details" size={4}>
-                {task.input.map((video, index) => (
-                    <VideoInfoComponent
-                        key={index}
-                        video={video}
-                        index={task.input.length > 1 ? index + 1 : undefined}
-                    />
-                ))}
-            </GridColumn>
-            <GridColumn title="Output Set" size={4}>
-                <Typography>
-                    <b>Output Path:</b>
-                </Typography>
-                <Typography sx={{
-                    overflowWrap: "anywhere",
-                    wordBreak: "break-all",
-                    pl: 3,
-                }}>
-                    {task.output}
-                </Typography>
-                <VideoArgsComponent task={task.args} />
-            </GridColumn>
-            <GridColumn title="FFmpeg Args" size={4}>
-                {[
-                    ["Preset", task.settings.preset],
-                    ["Retry", task.settings.retry],
-                    ["Overshoot Pct", task.settings.overshoot_pct],
-                    ["Undershoot Pct", task.settings.undershoot_pct],
-                    ["Min Section Pct", task.settings.minsection_pct],
-                    ["Max Section Pct", task.settings.maxsection_pct],
-                    ["Keyint", task.settings.keyint],
-                    ["Lookahead", task.settings.lookahead],
-                    ["SCD", task.settings.scd ? "Enabled" : "Disabled"],
-                ].map(([key, value]) => (
-                    <Typography key={key} sx={{
-                        overflowWrap: "break-word",
-                        wordBreak: "break-word",
-                    }}>
-                        <b>{key}:</b> {value}
-                    </Typography>
-                ))}
-            </GridColumn>
+                </GridColumn>
+            )}
         </GridContainer>
     );
 }

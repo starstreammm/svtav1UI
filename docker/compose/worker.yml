@@ -1,0 +1,10 @@
+services:
+    worker:
+        image: starstreammm/svtav1ui:worker
+        restart: unless-stopped
+        volumes:
+            - ${MEDIA_DIR:-./media}:/media
+            - worker-identity:/var/lib/svt-worker
+
+volumes:
+    worker-identity:

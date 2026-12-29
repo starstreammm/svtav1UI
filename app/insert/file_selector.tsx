@@ -13,109 +13,119 @@ import {
     Tooltip,
     IconButton,
 } from "@mui/material";
-import CancelRoundedIcon from '@mui/icons-material/CancelRounded';
-import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded';
-import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded';
-import BlurOnRoundedIcon from '@mui/icons-material/BlurOnRounded';
-import RemoveCircleRoundedIcon from '@mui/icons-material/RemoveCircleRounded';
-import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded';
-import AddCircleRoundedIcon from '@mui/icons-material/AddCircleRounded';
-import CheckRoundedIcon from '@mui/icons-material/CheckRounded';
+import CancelRoundedIcon from "@mui/icons-material/CancelRounded";
+import ClearAllRoundedIcon from "@mui/icons-material/ClearAllRounded";
+import AddRoundedIcon from "@mui/icons-material/AddRounded";
+import ExpandLessRoundedIcon from "@mui/icons-material/ExpandLessRounded";
+import ExpandMoreRoundedIcon from "@mui/icons-material/ExpandMoreRounded";
+import BlurOnRoundedIcon from "@mui/icons-material/BlurOnRounded";
+import RemoveCircleRoundedIcon from "@mui/icons-material/RemoveCircleRounded";
+import WarningAmberRoundedIcon from "@mui/icons-material/WarningAmberRounded";
 
-import { useState, Fragment, type Dispatch, type SetStateAction } from "react";
-import { DragDropProvider } from '@dnd-kit/react';
-import { useSortable } from '@dnd-kit/react/sortable';
-import { move } from '@dnd-kit/helpers';
+import { useState, type Dispatch, type SetStateAction } from "react";
+import { DragDropProvider } from "@dnd-kit/react";
+import { isSortable, useSortable } from "@dnd-kit/react/sortable";
+import { arrayMove } from "@dnd-kit/helpers";
 
 import type { VideoInfo, ImageInfo } from "~/models/task";
 import { type LanguageKey, Language } from "~/models/const";
-import type { VideoResponse, VideoInsertConfig } from "./models";
-import useLocalStorage from "~/hooks/storage";
-import PathSelector, { fetchPathList } from "~/components/pathselector";
+import type { LLMResponse, VideoResponse, VideoInsertConfig } from "./models";
+import PathDialog from "~/components/path_dialog";
 import { NobarOverflow } from "~/components/frame";
-import { VideoInfoComponent, ImageInfoComponent } from "~/components/task_info";
+import { MediaInfo } from "~/components/task_info";
+import { IslandHeader } from "./editor_layout";
 
+type FileSelectorProps = {
+    disable_remove: number;
+    locked?: boolean;
+    duplicatePath?: string;
+    onInsert: (path: string | string[]) => Promise<void>;
+    onAddNewCancel?: () => void;
+    onAddingChange?: (adding: boolean) => void;
+} & (
+    | { type: "image"; files: ImageInfo[]; setFiles: Dispatch<SetStateAction<ImageInfo[]>> }
+    | {
+          type: "video";
+          config: VideoInsertConfig;
+          setConfig: Dispatch<SetStateAction<VideoInsertConfig>>;
+          files: VideoResponse[];
+          visibleVideos: VideoResponse[];
+          setFiles: Dispatch<SetStateAction<VideoResponse[]>>;
+      }
+    | { type: "llm"; files: LLMResponse[]; setFiles: Dispatch<SetStateAction<LLMResponse[]>> }
+);
 
-type FileSelectorProps =
-    | {
-        type: "image";
-        disable_remove: number;
-        onAddingChange?: (adding: boolean) => void;
-        files: ImageInfo[];
-        setFiles: Dispatch<SetStateAction<ImageInfo[]>>;
-        onInsert: (path: string | string[]) => Promise<void>;
-        onAddNewCancel?: () => void;
-    }
-    | {
-        type: "video";
-        disable_remove: number;
-        config: VideoInsertConfig;
-        setConfig: Dispatch<SetStateAction<VideoInsertConfig>>;
-        files: VideoResponse[];
-        setFiles: Dispatch<SetStateAction<VideoResponse[]>>;
-        onInsert: (path: string | string[]) => Promise<void>;
-        onAddNewCancel?: () => void;
-    }
-    | {
-        type: "llm";
-        disable_remove: number;
-        files: [string, LanguageKey][];
-        setFiles: Dispatch<SetStateAction<[string, LanguageKey][]>>;
-        onInsert: (path: string | string[]) => Promise<void>;
+export default function FileSelector(props: FileSelectorProps) {
+    const [extend, setExtend] = useState<string | null>(null);
+    const [picker, setPicker] = useState<"closed" | "open" | "adding">("closed");
+    const locked = !!props.locked;
+    const openPicker = () => {
+        setExtend(null);
+        setPicker("open");
     };
 
-
-export default function FileSelector(props: FileSelectorProps & { duplicatePath?: string; locked?: boolean }) {
-    const [extend, setExtend] = useState<string | null>(null);
-    const locked = !!props.locked;
-
     return (
-        <Box sx={{
-            display: "flex",
-            flexDirection: "column",
-            gap: 1,
-            height: "100%",
-        }}>
-            <FileSelectorTitle {...props} />
-            {props.duplicatePath !== undefined &&
+        <Box
+            sx={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 1,
+                height: "100%",
+            }}
+        >
+            <FileSelectorTitle {...props} onAdd={picker === "adding" ? undefined : openPicker} />
+            {props.duplicatePath !== undefined && (
                 <Typography color="error" variant="body2" role="alert">
                     Duplicate input path: {props.duplicatePath}. Include each file only once.
                 </Typography>
-            }
+            )}
             <NobarOverflow>
                 <DragDropProvider
                     onDragEnd={(event) => {
-                        props.setFiles(move(props.files as any, event));
+                        const { source, target } = event.operation;
+                        if (
+                            event.canceled ||
+                            !target ||
+                            !isSortable(source) ||
+                            source.initialIndex === source.index
+                        )
+                            return;
+                        // Sortable indices exclude hidden AV1 files.
+                        const from =
+                            props.type === "video"
+                                ? props.files.indexOf(props.visibleVideos[source.initialIndex])
+                                : source.initialIndex;
+                        const to =
+                            props.type === "video"
+                                ? props.files.indexOf(props.visibleVideos[source.index])
+                                : source.index;
+                        props.setFiles(<T,>(files: T[]) => arrayMove(files, from, to));
                     }}
-                    onDragStart={() => setExtend(null)}
+                    onDragStart={() => {
+                        if (props.type !== "video") setExtend(null);
+                    }}
                 >
-                    {props.type === "video" && props.files
-                        .filter((task) => props.config.allow_av1 || task.info.codec !== "av1")
-                        .map((task, index) =>
-                            <Fragment key={task.info.path}>
-                                <FileSelectorItem
-                                    type="video"
-                                    locked={locked}
-                                    disable_remove={locked || index < props.disable_remove}
-                                    info={task.info}
-                                    path={task.info.path}
-                                    index={index}
-                                    extend={extend}
-                                    setExtend={setExtend}
-                                    onDelete={(path) => props.setFiles(props.files.filter((task) => task.info.path !== path))}
-                                />
-                                <Collapse in={extend === task.info.path} timeout="auto" unmountOnExit sx={{ flexShrink: 0 }}>
-                                    <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
-                                        <Divider />
-                                        <VideoInfoComponent video={task.info} />
-                                        <Divider />
-                                    </Box>
-                                </Collapse>
-                            </Fragment>
-                        )}
-                    {props.type === "image" && props.files.map((task, index) =>
-                        <Fragment key={task.path}>
+                    {props.type === "video" &&
+                        props.visibleVideos.map((task, index) => (
                             <FileSelectorItem
+                                key={task.info.path}
+                                type="video"
+                                locked={locked}
+                                disable_remove={locked || index < props.disable_remove}
+                                info={task.info}
+                                path={task.info.path}
+                                index={index}
+                                extend={extend}
+                                setExtend={setExtend}
+                                onDelete={(path) =>
+                                    props.setFiles(props.files.filter((task) => task.info.path !== path))
+                                }
+                            />
+                        ))}
+                    {props.type === "image" &&
+                        props.files.map((task, index) => (
+                            <FileSelectorItem
+                                key={task.path}
                                 type="image"
                                 disable_remove={index < props.disable_remove}
                                 info={task}
@@ -125,130 +135,155 @@ export default function FileSelector(props: FileSelectorProps & { duplicatePath?
                                 setExtend={setExtend}
                                 onDelete={() => props.setFiles(props.files.filter((_, i) => i !== index))}
                             />
-                            <Collapse in={extend === task.path} timeout="auto" unmountOnExit sx={{ flexShrink: 0 }}>
-                                <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
-                                    <Divider />
-                                    <ImageInfoComponent image={task} />
-                                    <Divider />
-                                </Box>
-                            </Collapse>
-                        </Fragment>
-                    )}
-                    {props.type === "llm" && props.files.map((path, index) =>
-                        <FileSelectorItem
-                            key={path[0]}
-                            type="llm"
-                            locked={locked}
-                            disable_remove={locked || index < props.disable_remove}
-                            path={path[0]}
-                            lang={path[1]}
-                            index={index}
-                            onDelete={(path) => props.setFiles(props.files.filter((file) => file[0] !== path))}
-                        />
-                    )}
+                        ))}
+                    {props.type === "llm" &&
+                        props.files.map((path, index) => (
+                            <FileSelectorItem
+                                key={path[0]}
+                                type="llm"
+                                locked={locked}
+                                disable_remove={locked || index < props.disable_remove}
+                                path={path[0]}
+                                lang={path[1]}
+                                index={index}
+                                onDelete={(path) =>
+                                    props.setFiles(props.files.filter((file) => file[0] !== path))
+                                }
+                            />
+                        ))}
                 </DragDropProvider>
-                {!locked && <FileSelectorAddNew
-                    onOpen={() => setExtend(null)}
-                    onAddingChange={props.type === "image" ? props.onAddingChange : undefined}
-                    onInsert={props.onInsert}
-                    onCancel={props.type !== "llm" ? props.onAddNewCancel : undefined}
-                    filter={props.type === "llm" ? "subtitle" : props.type}
-                />}
+                {!locked && (
+                    <FileSelectorAddNew
+                        open={picker === "open"}
+                        onClose={() => setPicker("closed")}
+                        onAddingChange={(adding) => {
+                            setPicker(adding ? "adding" : "closed");
+                            props.onAddingChange?.(adding);
+                        }}
+                        onInsert={props.onInsert}
+                        onCancel={props.onAddNewCancel}
+                        filter={props.type === "llm" ? "subtitle" : props.type}
+                    />
+                )}
             </NobarOverflow>
         </Box>
     );
 }
 
-function FileSelectorTitle(props: FileSelectorProps & { locked?: boolean }) {
+function FileSelectorTitle(props: FileSelectorProps & { onAdd?: () => void }) {
+    const count = props.type === "video" ? props.visibleVideos.length : props.files.length;
+    const clear = () => props.setFiles([]);
+
     return (
-        <Box sx={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-        }}>
-            <Typography variant="h6" sx={{ fontWeight: "bold" }}>
-                {props.locked ? "Input Files" : "Add Files"} ({props.files.length})
-            </Typography>
-            <Box sx={{ display: "flex", alignItems: "center" }}>
-                <Button
-                    disabled={props.locked}
-                    onClick={() => props.setFiles([])}
-                    variant="outlined"
-                    color="error"
-                    size="small"
-                    sx={{ mr: 3 }}
+        <IslandHeader
+            title={`Input(s) · ${count} ${count === 1 ? "file" : "files"}`}
+            divider={props.type === "video"}
+        >
+            {props.type === "video" && (
+                <Box
+                    sx={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 1,
+                        whiteSpace: "nowrap",
+                        "& label": { display: "flex", alignItems: "center", gap: 1, fontSize: "0.8125rem" },
+                        "@container (width < 31rem)": {
+                            "& label": { flexDirection: "column", fontSize: "0.75rem", lineHeight: "16px" },
+                        },
+                    }}
                 >
-                    Clear
-                </Button>
-                {props.type === "video" &&
-                    <>
-                        <Typography variant="body2" color="text.secondary">
-                            Allow AV1
-                        </Typography>
+                    <Typography component="label" variant="body2" color="text.secondary">
+                        Show AV1
                         <Switch
-                            checked={props.config.allow_av1 ?? false}
-                            onChange={(_, checked) => props.setConfig({ ...props.config, allow_av1: checked })}
+                            size="small"
+                            checked={props.config.allow_av1}
+                            onChange={(_, checked) =>
+                                props.setConfig({ ...props.config, allow_av1: checked })
+                            }
                             disabled={props.locked || props.config.only_subtitle}
                         />
-                        <Typography variant="body2" color="text.secondary">
-                            Multi-in-one
-                        </Typography>
+                    </Typography>
+                    <Typography component="label" variant="body2" color="text.secondary">
+                        Merge
                         <Switch
-                            checked={props.config.multi_in_one ?? false}
-                            onChange={(_, checked) => props.setConfig({ ...props.config, multi_in_one: checked })}
+                            size="small"
+                            checked={props.config.multi_in_one}
+                            onChange={(_, checked) =>
+                                props.setConfig({ ...props.config, multi_in_one: checked })
+                            }
                             disabled={props.locked || props.config.only_subtitle}
                         />
-                    </>
-                }
+                    </Typography>
+                </Box>
+            )}
+            <Box sx={{ display: "flex", alignItems: "center", gap: { xs: 2, lg: 3 } }}>
+                <Tooltip title="Clear" arrow>
+                    <Box component="span" sx={{ display: "inline-flex" }}>
+                        <IconButton color="error" aria-label="Clear" disabled={props.locked} onClick={clear}>
+                            <ClearAllRoundedIcon />
+                        </IconButton>
+                    </Box>
+                </Tooltip>
+                {!props.locked && (
+                    <Button
+                        size="small"
+                        variant="contained"
+                        startIcon={<AddRoundedIcon />}
+                        disabled={!props.onAdd}
+                        onClick={props.onAdd}
+                    >
+                        Add
+                    </Button>
+                )}
             </Box>
-        </Box>
+        </IslandHeader>
     );
 }
 
-type FileSelectorItemProps =
-    | {
-        type: "image";
-        disable_remove: boolean;
-        info: ImageInfo;
-        path: string;
-        index: number;
-        extend: string | null;
-        setExtend: Dispatch<SetStateAction<string | null>>;
-        onDelete: (path: string) => void;
-    }
-    | {
-        type: "video";
-        disable_remove: boolean;
-        info: VideoInfo;
-        path: string;
-        index: number;
-        extend: string | null;
-        setExtend: Dispatch<SetStateAction<string | null>>;
-        onDelete: (path: string) => void;
-    }
-    | {
-        type: "llm";
-        disable_remove: boolean;
-        lang: LanguageKey;
-        path: string,
-        index: number;
-        onDelete: (path: string) => void;
-    };
+type FileSelectorItemProps = {
+    path: string;
+    index: number;
+    locked?: boolean;
+    disable_remove: boolean;
+    onDelete: (path: string) => void;
+} & (
+    | { type: "llm"; lang: LanguageKey }
+    | ({
+          extend: string | null;
+          setExtend: Dispatch<SetStateAction<string | null>>;
+      } & ({ type: "image"; info: ImageInfo } | { type: "video"; info: VideoInfo }))
+);
 
-function FileSelectorItem(props: FileSelectorItemProps & { locked?: boolean }) {
-    const { ref, handleRef } = useSortable({ id: props.path, index: props.index, disabled: props.locked });
+function FileSelectorItem(props: FileSelectorItemProps) {
+    const name = props.path.split("/").pop();
+    const warning =
+        props.type === "video" && props.info.codec === "av1"
+            ? "The original codec is AV1."
+            : props.type === "image" && props.path.endsWith(".avif")
+              ? "The original image is AVIF format."
+              : null;
+    const { ref, handleRef, isDragSource } = useSortable({
+        id: props.path,
+        index: props.index,
+        disabled: props.locked,
+    });
 
     return (
         <div ref={ref}>
             <ListItem disablePadding>
                 <ListItemButton
-                    onClick={() => props.type !== "llm" &&
-                        props.setExtend((prev) => prev === props.path ? null : props.path)
-                    }
-                    sx={{ gap: 1 }}
+                    aria-expanded={props.type !== "llm" ? props.extend === props.path : undefined}
+                    onClick={(event) => {
+                        if (props.type === "llm" || event.defaultPrevented || isDragSource) return;
+                        props.setExtend((prev) => (prev === props.path ? null : props.path));
+                    }}
+                    sx={{ gap: 1, cursor: props.type === "video" && !props.locked ? "grab" : "pointer" }}
                 >
                     <ListItemIcon>
-                        <Tooltip title={props.disable_remove ? "This file must stay in the task." : ""} placement="bottom">
+                        <Tooltip
+                            title={props.disable_remove ? "This file must stay in the task." : ""}
+                            placement="bottom"
+                        >
                             <IconButton
                                 disabled={props.disable_remove}
                                 onClick={(e) => {
@@ -256,7 +291,9 @@ function FileSelectorItem(props: FileSelectorItemProps & { locked?: boolean }) {
                                     props.onDelete(props.path);
                                 }}
                             >
-                                <RemoveCircleRoundedIcon color={props.disable_remove ? "disabled" : "error"} />
+                                <RemoveCircleRoundedIcon
+                                    color={props.disable_remove ? "disabled" : "error"}
+                                />
                             </IconButton>
                         </Tooltip>
                     </ListItemIcon>
@@ -266,182 +303,118 @@ function FileSelectorItem(props: FileSelectorItemProps & { locked?: boolean }) {
                             whiteSpace: "nowrap",
                             overflow: "hidden",
                         }}
-                        secondary={
-                            props.type === "image"
-                                ? `${props.path.split("/").slice(-1)[0]} → ${props.info.output_name}.avif`
-                                : props.path.split("/").slice(-1)[0]
-                        }
+                        secondary={props.type === "image" ? `${name} → ${props.info.output_name}.avif` : name}
                     >
                         <b>File {props.index + 1}</b>
                     </ListItemText>
-                    {props.type === "llm" &&
-                        <ListItemText>
-                            {Language[props.lang]}
-                        </ListItemText>
-                    }
-                    {props.type === "video" && props.info.codec === "av1" && (
+                    {props.type === "llm" && <ListItemText>{Language[props.lang]}</ListItemText>}
+                    {warning && (
                         <ListItemIcon>
-                            <Tooltip title="The original codec is AV1.">
-                                <IconButton>
-                                    <WarningAmberRoundedIcon color="warning" />
+                            <Tooltip title={warning}>
+                                <WarningAmberRoundedIcon color="warning" />
+                            </Tooltip>
+                        </ListItemIcon>
+                    )}
+                    {props.type !== "video" && !props.locked && (
+                        <ListItemIcon>
+                            <Tooltip title="Drag to reorder" placement="bottom">
+                                <IconButton
+                                    ref={handleRef}
+                                    onPointerDown={(e) => {
+                                        e.stopPropagation();
+                                    }}
+                                >
+                                    <BlurOnRoundedIcon />
                                 </IconButton>
                             </Tooltip>
                         </ListItemIcon>
                     )}
-                    {props.type === "image" && props.path.endsWith(".avif") && (
+                    {props.type !== "llm" && (
                         <ListItemIcon>
-                            <Tooltip title="The original image is AVIF format.">
-                                <IconButton>
-                                    <WarningAmberRoundedIcon color="warning" />
-                                </IconButton>
-                            </Tooltip>
+                            {props.extend === props.path ? (
+                                <ExpandLessRoundedIcon />
+                            ) : (
+                                <ExpandMoreRoundedIcon />
+                            )}
                         </ListItemIcon>
                     )}
-                    {!props.locked && <ListItemIcon>
-                        <Tooltip title="Drag to reorder" placement="bottom">
-                            <IconButton ref={handleRef} onPointerDown={(e) => {
-                                e.stopPropagation();
-                            }}>
-                                <BlurOnRoundedIcon />
-                            </IconButton>
-                        </Tooltip>
-                    </ListItemIcon>}
-                    {props.type !== "llm" &&
-                        <ListItemIcon>
-                            {props.extend === props.path
-                                ? <ExpandLessRoundedIcon />
-                                : <ExpandMoreRoundedIcon />
-                            }
-                        </ListItemIcon>
-                    }
                 </ListItemButton>
             </ListItem>
+            {props.type !== "llm" && (
+                <Collapse in={props.extend === props.path} timeout="auto" unmountOnExit>
+                    <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                        <Divider />
+                        <MediaInfo file={props.info} editor />
+                        <Divider />
+                    </Box>
+                </Collapse>
+            )}
         </div>
     );
 }
 
-
-export function FileSelectorAddNew({ onOpen, onInsert, onCancel, onAddingChange, filter }: {
-    onOpen?: () => void;
-    onAddingChange?: (adding: boolean) => void;
+function FileSelectorAddNew({
+    open,
+    onClose,
+    onInsert,
+    onCancel,
+    onAddingChange,
+    filter,
+}: {
+    open: boolean;
+    onClose: () => void;
+    onAddingChange: (adding: boolean) => void;
     onInsert: (path: string | string[]) => Promise<void>;
     onCancel?: () => void;
     filter: "video" | "image" | "subtitle";
 }) {
-    const [open, setOpen] = useState(false);
-    const [inserting, setInserting] = useState(false);
-    const [path, setPath] = useLocalStorage("inputPath", "/", "local");
+    const [inserting, setInserting] = useState<string | null>(null);
 
-    const handleInsert = async (path: string) => {
-        setInserting(true);
-        onAddingChange?.(true);
-        setOpen(false);
+    const handleInsert = async (path: string, files?: string[]) => {
+        setInserting(path);
+        onAddingChange(true);
         try {
-            const data = await fetchPathList(path, filter);
-            if (data.dir.length === 0 && data.file.length === 0)
+            if (!files) {
                 await onInsert([path]);
-            else if ((data.file.length > 0 && data.file.length < 30) || filter === "subtitle")
-                await onInsert(data.file.map((file) => path + file));
-            else
+            } else if (files.length < 30 || filter === "subtitle") {
+                const prefix = path === "/" ? "/" : path + "/";
+                await onInsert(files.map((file) => prefix + file));
+            } else {
                 await onInsert(path);
-            setPath(path.endsWith("/") ? path : path.slice(0, path.lastIndexOf("/") + 1));
+            }
+        } finally {
+            setInserting(null);
+            onAddingChange(false);
         }
-        finally {
-            setInserting(false);
-            onAddingChange?.(false);
-        }
-    }
+    };
 
-
-    if (open) {
-        return (
-            <ListItem
-                sx={{ gap: 1 }}
-                disablePadding
-                onKeyDown={(e) => {
-                    if (e.key === "Escape") {
-                        setOpen(false);
-                        e.stopPropagation();
-                    }
-                    if (e.key === "Enter") {
-                        handleInsert(path);
-                        e.stopPropagation();
-                    }
-                }}
-            >
-                <ListItemIcon>
-                    <IconButton onClick={() => setOpen(false)}>
-                        <RemoveCircleRoundedIcon color="error" />
-                    </IconButton>
-                </ListItemIcon>
-                <ListItemIcon>
-                    <IconButton onClick={() => handleInsert(path)}>
-                        <CheckRoundedIcon color="success" />
-                    </IconButton>
-                </ListItemIcon>
-                <ListItemText>
-                    <PathSelector
-                        label="Path"
-                        onClose={(path) => setPath(path)}
-                        onEnter={(path) => {
-                            setPath(path);
-                            handleInsert(path);
-                        }}
-                        value={path}
-                        filter={filter}
-                    />
-                </ListItemText>
-            </ListItem>
-        );
-    }
-
-    else if (inserting) {
-        let msg = "Inserting ";
-        if (path.endsWith("/")) {
-            msg += "from directory \"" + path.match(/([^\/]+)\/$/)?.[1] + "/\"";
-        }
-        else {
-            msg += path.slice(path.lastIndexOf("/") + 1);
-        }
-        msg += " ...";
-
+    if (inserting) {
         return (
             <ListItem>
                 <ListItemIcon sx={{ mr: 1 }}>
                     <CircularProgress size="26px" />
                 </ListItemIcon>
-                <ListItemText primary={msg} />
-                {onCancel &&
+                <ListItemText primary={`Inserting ${inserting} …`} sx={{ overflowWrap: "anywhere" }} />
+                {onCancel && (
                     <Tooltip title="Cancel inserting" placement="bottom" arrow>
-                        <ListItemIcon>
-                            <IconButton onClick={() => {
-                                setInserting(false);
-                                onCancel();
-                            }}>
-                                <CancelRoundedIcon color="error" />
-                            </IconButton>
-                        </ListItemIcon>
+                        <IconButton onClick={onCancel}>
+                            <CancelRoundedIcon color="error" />
+                        </IconButton>
                     </Tooltip>
-                }
+                )}
             </ListItem>
         );
     }
 
-    else {
-        return (
-            <ListItem disablePadding>
-                <ListItemButton onClick={() => {
-                    setOpen(true);
-                    onOpen?.();
-                }}>
-                    <ListItemIcon sx={{ mr: 1 }}>
-                        <IconButton disableRipple>
-                            <AddCircleRoundedIcon />
-                        </IconButton>
-                    </ListItemIcon>
-                    <ListItemText primary={`Add ${filter === "image" ? "an" : "a"} ${filter} file or directory`} />
-                </ListItemButton>
-            </ListItem>
-        );
-    }
+    if (!open) return null;
+
+    return (
+        <PathDialog
+            purpose="input"
+            label={`Add ${filter === "image" ? "an" : "a"} ${filter} file or directory`}
+            filter={filter}
+            onSelect={handleInsert}
+            onClose={onClose}
+        />
+    );
 }

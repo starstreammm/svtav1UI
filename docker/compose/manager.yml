@@ -1,0 +1,14 @@
+services:
+    manager:
+        image: starstreammm/svtav1ui:manager
+        restart: unless-stopped
+        ports:
+            - "127.0.0.1:38889:38889"
+            - "33300:33300"
+            - "33301:33301"
+        volumes:
+            - ${MEDIA_DIR:-./media}:/media
+            - manager-data:/app/manager/data
+
+volumes:
+    manager-data:

@@ -1,0 +1,125 @@
+# 04 · Manager HTTP API
+
+[Contents](00_app_overview.md) · [Request models](05_manager_models.md) · [Queue internals](06_manager_queue.md) · [Fleet](07_fleet_protocol.md)
+
+Use `http://127.0.0.1:38889` on the [Docker manager](../README.md#official-manager-images) host. Direct API access at `http://127.0.0.1:38888` is for [local testing and debugging only](../README.md#local-manager-for-testing-and-debugging-only). All paths below include the `/web` prefix, which nginx and Vite pass through unchanged. Media paths refer to the manager filesystem, not uploads. Model browsing targets the specified worker. Send JSON bodies with `Content-Type: application/json`; put scalar parameters in the query string and URL-encode paths. Braces mark path parameters. A successful action with no explicit return sends HTTP 200 and JSON `null`.
+
+[app.py](../manager/app.py) defines the handlers except for [path.py](../manager/path.py). FastAPI also exposes `/web/docs`, `/web/redoc` and `/web/openapi.json`. Many response shapes are inferred only at runtime, so the tables below describe the actual return values.
+
+**Access:** There is no HTTP login. A client can read paths, create directories, change credentials and request source deletion. Keep the service private. `SVT_UI_ORIGIN` is a comma-separated browser origin allowlist (default `http://localhost:38889,http://127.0.0.1:38889`), not authorization.
+
+## From file to job
+
+1. Call `GET /web/task/spawn?path=%2Fmedia%2Ffilm.mkv`. For video, keep both `info` and `args`. For a photo, keep the whole object.
+2. Read `GET /web/settings/transcode` and send its result as `settings` in `POST /web/task/submit`. For video, include `type: "video"`, `input: [info]`, the suggested `args` and a full MP4 path as `output`. For multiple clips, compute shared arguments first. For photos, include `type: "photo"`, use an array of probe results as `input`, a directory as `output` and `{crf, cpu_used}` as `args`. See the [complete video example](11_api_walkthrough.md).
+3. Save the returned integer UID. Look for it in `/web/task/waiting` or `/web/dashboard`. A successful submission does **not** mean an eligible device is online. Completed records retain their UID.
+
+A standalone translation needs no probe. Example body for `POST /web/task/submit/llm` (the source must exist):
+
+```json
+{
+    "input": "/media/film.en.srt",
+    "output": "/media/film.ja.srt",
+    "args": {
+        "original": "en",
+        "destination": "ja"
+    }
+}
+```
+
+## Health and settings
+
+| Method and path | Handler | Input → result |
+| --- | --- | --- |
+| GET /web/health | `health` | Returns `{status: "ok", functions, active, llm_workers, llm_default}`. Function values are null or a diagnostic. `translator` and `auto_translator` report a problem only when no LLM worker is configured. `llm_default` is the default worker ID or null. `llm_workers` lists configured IDs, names, models, virtual flags and pause/online status. `ffmpeg` checks **FFprobe** on the manager. Unlike configured functions, `active` lists only kinds (`video`, `photo`, `whisper`, `llm`) with an available provider, excluding paused, offline, rechecking and past-deadline devices. |
+| POST /web/health/recheck | `recheck` | Marks known devices for an asynchronous inventory refresh on heartbeat. Returns null, not new results. |
+| GET /web/settings/version | `version` | Manager version string. |
+| GET /web/settings/system | `system` | Fleet-wide `SystemSettings`. |
+| POST /web/settings/system | `save_system` | Replaces `SystemSettings` and recalculates unexpired worker deadlines from last contact. Returns the saved settings. |
+| GET /web/settings/transcode | `transcode` | Current `TranscodeSettings`. |
+| POST /web/settings/transcode | `save_transcode` | Replaces settings with the supplied `TranscodeSettings`; returns saved values. |
+| GET /web/settings/translator | `translator` | Current `TranslatorSettings` with a nonempty second credential segment masked. |
+| POST /web/settings/translator | `save_translator` | Replaces `TranslatorSettings`; returns the masked read view. |
+
+Settings writes are replacements, not patches. Omitted defaulted fields revert to model defaults. Set `default_worker_id` to an ID from `llm_workers` or null for initial selection. For an existing manager API connection, send `llm_key` as `baseURL;key;model`. Sending `••••••••` in the key slot retains the previous secret only if the base URL is unchanged; otherwise supply a new key. Do not log the request body.
+
+## Devices
+
+| Method and path | Handler | Input → result |
+| --- | --- | --- |
+| GET /web/devices | `devices` | Paired devices with inventory (including offline devices) and virtual devices. |
+| POST /web/devices/virtual | `add_virtual` | Body: `{alias, base_url, api_key, model}`. Creates a translation-only device. Supply the HTTP(S) base URL without `/chat/completions`. |
+| PUT /web/devices/virtual/{device} | `configure_virtual` | Same body. An omitted or empty key retains the stored secret only if the base URL is unchanged. |
+| POST /web/devices/pair | `invite` | Creates the only active invitation, replacing any earlier one. The optional JSON body `{"alias":"This device"}` sets the initial device alias on enrollment. Returns `{id, code}`. The client appends `@address` to the code. |
+| POST /web/devices/pair/{device} | `pairing_status` | Poll every second using the invitation ID. Returns `{status: "waiting"}` and extends the deadline to 13 seconds from now, `{status: "paired", device}` with the initial worker record after enrollment, or `{status: "inactive"}` for a canceled, replaced or expired invitation. |
+| DELETE /web/devices/pair/{device} | `cancel_invite` | Invalidates an outstanding invitation by ID, not by code. Returns null. |
+| PUT /web/devices/{device}/name | `rename_device` | Body: `{name: string}`. Updates only the worker’s display name, without completing setup. Blank restores the hostname. Unknown device → 404. Returns null. |
+| PUT /web/devices/{device} | `configure` | Body: `DeviceSettings`. The first save clears the setup pause; later edits preserve pause state. Unknown device → 404. Returns null. |
+| POST /web/devices/{device}/confirm | `confirm` | Approves a requested expired identity for renewal for five minutes; no eligible request → 409. Returns null. |
+| POST /web/devices/{device}/pause | `pause` | Query `paused=true` or `paused=false` and optional `mode=drain` (default) or `mode=instant`. Any pause change during setup or instant pause during local inference → 409. |
+| POST /web/devices/{device}/check | `check_tools` | Returns and saves `{ffmpeg, whisper, llm}` from the selected worker. Offline or stopping → 409, probe error → 502, ten-second timeout → 504. |
+| POST /web/devices/{device}/stop | `stop_worker` | Requests shutdown of an online background worker. Waits for its offline heartbeat, recovers unfinished leases and clears the alarm. Foreground, offline, stopping or reconnected → 409; no acknowledgment within 12 seconds → 504. |
+| POST /web/devices/{device}/offline | `offline` | Virtual devices only. Required boolean query `offline`; true recovers active leases, false re-enables dispatch. Clears the alarm. |
+| POST /web/devices/{device}/alarm | `alarm` | Optional `deadline` in future Unix seconds; omit to clear. Stops new assignments at the deadline and pauses the device once idle. Unknown device → 404. |
+| DELETE /web/devices/{device} | `revoke` | Removes the device and its authentication record; running assignments or waiting translations pinned to the device → 409. Returns null even for an absent ID. |
+
+Both device types expose `online` and nullable `deadline`. Paired devices also report `background` (started with `-d`), `setup_pending`, `instant` and `local_llm`. Virtual devices return `{id, virtual: true, paused, online, offline, deadline, config: {alias, base_url, model}}` without the API key. They use the same pause and delete routes but no pairing or certificates.
+
+A paired device has `virtual: false`, `id`, `config`, `inventory`, `paused`, `online`, `last_contact`, `expires`, `expired`, `confirmation_required`, `presence` (nullable), `cpu` (percent) and `memory` (used bytes). Contact and expiry are Unix seconds. See [wire types](07_fleet_protocol.md) for inventory versus presence.
+
+## Filesystem and probing
+
+| Method and path | Handler | Input → result |
+| --- | --- | --- |
+| GET /web/path/home | `get_home_path` | Resolved home directory of the manager account as a string. |
+| GET /web/path/ls | `list_directory` | Query absolute `path` and `device` (default `manager` or a physical worker ID). Returns a fresh `ApiPath` of naturally sorted, non-hidden names. Manager `filter` defaults to `video`; combine `video image model subtitle` with spaces, or pass an empty filter for folders only. Workers always list folders and BIN/GGUF files. On Windows, `/` lists drives and `/C:/Models` browses the C drive. Invalid directory → 400, unknown worker → 404, offline/stopping → 409, timeout → 504. |
+| GET /web/path/last | `last_directory` | Query `purpose` (`input`, `output` or `multi-output` for the manager; `model` with a worker `device` ID). Returns the last selected directory string or null. |
+| PUT /web/path/last | `remember_directory` | Same query; body is a JSON string containing a full directory starting at `/`. Saves only this preference in SQLite, shared across browsers. |
+| GET /web/path/mkdir | `mkdir_path` | Query absolute `path`. **Creates** the manager directory and missing parents despite using GET. Existing directory is accepted. Returns null. |
+| GET /web/task/spawn | `spawn` | Query `path`. Returns `VideoTaskSpawnResponse` or `ImageInfoForTask`; does not enqueue. |
+| GET /web/task/spawn/batch | `batch` | Query directory `path` and `type=image` or `type=video`. Returns an ordered array of single-file probe results, non-recursively. A probe error fails the request. |
+| POST /web/task/spwan/multi | `multi` | Body: nonempty JSON array of `VideoInfo`. Checks compatibility and returns one `VideoTranscodeArgs`. **spwan** is the literal route spelling. |
+
+## Submission and editing
+
+| Method and path | Handler | Body and optional query → result |
+| --- | --- | --- |
+| POST /web/task/submit | `submit` | `VideoTaskInfo` or `ImageTaskInfo`; `priority=false`, `update=<uid>`. Returns new or edited UID. |
+| POST /web/task/submit/llm | `submit_llm` | `LLMTaskInfo`; `update=<uid>`. Returns new or edited UID. No priority parameter. |
+
+- Media inputs must be nonempty, existing and distinct after resolution. Destinations must be unique, separate from inputs, with existing parent directories. Existing outputs require overwrite permission. Media jobs carry their settings; standalone translation uses manager defaults.
+- The required media `type` selects a [pipeline](06_manager_queue.md#what-done-means). Video stages require positive bitrate and MP4 output. Whisper requires `subtitle`; LLM variants also require a distinct `tran`. Every requested destination is checked.
+- For images, `output` is a directory. Each `output_name` must be nonblank and contain neither slash nor backslash. The manager appends `.avif`.
+- Translation requires an existing SRT input, a distinct SRT output and different languages. Optional top-level `worker_id` must identify a configured LLM worker from health. An omitted or null ID uses the default worker at enqueue time. Both local and virtual workers can be selected while offline or paused.
+- An edit must target a waiting job in the same editor. Video pipeline options may change. Only images may change their input list. Edits retain queue position unless prioritized. Priority places the job ahead of the current first waiting item.
+
+## Monitoring, queue operations and history
+
+| Method and path | Handler | Input → result |
+| --- | --- | --- |
+| GET /web/dashboard | `dashboard` | `{devices, running, waiting, failed}`: online devices (physical and virtual), running rows, and two counts across all kinds. |
+| POST /web/task/running/cancel | `cancel` | Query `uid`. Cancels background work or fails the lease without retry. Not running → 404. Returns null. |
+| GET /web/task/waiting | `waiting` | Ordered video, image and Whisper views. |
+| GET /web/task/waiting/llm | `translations` | Ordered translation views. The two tables share only the UID sequence and ordering convention. |
+| POST /web/task/waiting/sort | `reorder` | Body: `ApiSort`, e.g. `{"uid":8,"last":4,"next":9}`. Places the item between neighbors. Works for media and translations. Missing or cross-queue neighbors → 409. Returns null. |
+| POST /web/task/waiting/delete | `remove_waiting` | Query `uid`. Deletes a waiting row; stale UID → 409. Returns null. |
+| POST /web/task/waiting/llm/delete | `remove_waiting` | Same handler and state check; neither alias restricts job kind. |
+| GET /web/task/failed | `failed` | Failed views, newest finish first. |
+| GET /web/task/completed | `completed` | Stored result objects, newest finish first. |
+| POST /web/task/completed/delete | `remove_completed` | Query `uid`. Deletes only the completed history row, not files or training samples. |
+| POST /web/task/failed/delete | `remove_failed` | Query `uid`. Deletes only a failed row; absent or other state is a no-op. Returns null. |
+| POST /web/task/{state}/clear | `clear` | `state` must be `failed` or `completed`. Deletes those database records, not media. Returns null. |
+
+**Running row:** `uid, device, kind, phase, progress, detail, elapsed, eta, suspended, inputs, photo_folder, outputs, args, retry`. Elapsed and remaining ETA are seconds (zero ETA means unavailable); paths are arrays of manager-side strings. `photo_folder` is the common source directory with System prefixes hidden for photos, otherwise null. Provider jobs use the selected virtual device ID or `manager` for a configured manager API connection.
+
+**List rows:** `display.inputs` and `display.outputs` are compact path arrays with System prefixes hidden. Photo batches use the common source directory in all lists. Original paths are unchanged. Waiting rows include provisional `device`, `worker_name`, stage duration `planned_eta` in seconds and UTC `estimated_finish` (each nullable). History includes actual `device`, `worker_name`, `retry` and nullable `dispatch_eta` in seconds.
+
+**Waiting/failed row:** `view(row)` expands the original payload and adds `uid, sort, retry, type, eta, error, time`. The error list accumulates messages. Time is the last finish timestamp or null.
+
+**Completed row:** `uid, type, input, args, output, total_consumed, finished_time`. Duration is a formatted time span; finish time is UTC ISO 8601. Video output is a `VideoInfo` with a separate `subtitles` map of published paths keyed by `whisper` and/or `llm`, image output is an array of `ImageInfo`. Whisper returns input paths, the subtitle language as `args` and an SRT output path. Translation returns path strings and language arguments.
+
+## Errors and application lifecycle
+
+FastAPI request validation normally returns 422 with a structured `detail` array. The `invalid` handler maps `ValueError` and `FileNotFoundError` to 422 with a string `detail`. Other explicit HTTP errors are listed above. A job failure **after** submission is queue state, not an HTTP error from the original request.
+
+`lifespan(app)` creates the queue and fleet, starts gRPC and schedules maintenance and ETA training. In [local debug mode](../README.md#local-manager-for-testing-and-debugging-only) it seeds an in-memory queue instead of scheduling either loop. HTTP and gRPC listeners still start; filesystem routes still access the host. Shutdown stops the fleet, cancels and awaits background tasks and input checks, then closes SQLite.

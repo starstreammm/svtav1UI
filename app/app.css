@@ -1,57 +1,110 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif,
-    "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+    --font-sans:
+        "Inter", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji",
+        "Segoe UI Symbol", "Noto Color Emoji";
 }
 
 html,
 body {
-  @apply bg-white dark:bg-gray-950;
+    @apply bg-white dark:bg-gray-950;
 
-  @media (prefers-color-scheme: dark) {
-    color-scheme: dark;
-  }
+    @media (prefers-color-scheme: dark) {
+        color-scheme: dark;
+    }
 }
 
 /* Apple Style Scrollbar */
 :root {
-  /* Light mode */
-  --scrollbar-thumb: rgba(0, 0, 0, 0.22);
-  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.38);
+    /* Light mode */
+    --scrollbar-thumb: rgba(0, 0, 0, 0.22);
+    --scrollbar-thumb-hover: rgba(0, 0, 0, 0.38);
 }
 
-[data-theme="dark"] {
-  /* Dark mode */
-  --scrollbar-thumb: rgba(255, 255, 255, 0.25);
-  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.42);
+:root.dark {
+    /* Dark mode */
+    --scrollbar-thumb: rgba(255, 255, 255, 0.25);
+    --scrollbar-thumb-hover: rgba(255, 255, 255, 0.42);
 }
 
 /* Firefox */
 * {
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 /* Chrome / Safari / Edge */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+    width: 6px;
+    height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: transparent;
+    background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background-color: var(--scrollbar-thumb);
-  border-radius: 999px;
+    background-color: var(--scrollbar-thumb);
+    border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background-color: var(--scrollbar-thumb-hover);
+    background-color: var(--scrollbar-thumb-hover);
 }
 
 ::-webkit-scrollbar-corner {
-  background: transparent;
+    background: transparent;
+}
+
+@property --page-scrollbar-thumb {
+    syntax: "<color>";
+    inherits: true;
+    initial-value: transparent;
+}
+
+.auto-hide-scrollbar {
+    --page-scrollbar-thumb: var(--scrollbar-thumb);
+    scrollbar-color: var(--page-scrollbar-thumb) transparent;
+}
+
+.auto-hide-scrollbar:not([data-scrolling])::-webkit-scrollbar-thumb {
+    background-color: var(--page-scrollbar-thumb);
+}
+
+.auto-hide-scrollbar:not([data-scrolling]) {
+    --page-scrollbar-thumb: transparent;
+
+    @media (prefers-reduced-motion: no-preference) {
+        transition: --page-scrollbar-thumb 333ms ease;
+    }
+}
+
+.island.MuiPaper-root,
+main.island {
+    background: var(--mui-palette-background-paper);
+    border-radius: 20px;
+    box-shadow:
+        0 2px 4px rgb(24 36 44 / 5%),
+        0 9px 28px rgb(24 36 44 / 6%);
+}
+
+nav .nav-label {
+    margin: 20px 12px 6px;
+    font-size: 0.78rem;
+    font-weight: 650;
+    color: var(--mui-palette-text-secondary);
+}
+
+main {
+    font-variant-numeric: tabular-nums;
+}
+
+main .MuiLinearProgress-root {
+    border-radius: 6px;
+    height: 7px;
+}
+
+main .MuiLinearProgress-bar {
+    border-radius: inherit;
 }

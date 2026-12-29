@@ -19,10 +19,6 @@ export interface ImageInfo {
     rotate: number | null;
 }
 
-export interface ImageETAInfo {
-    pixel_count: number[];
-    cpu_used: number;
-}
 
 export interface ImageTranscodeArgs {
     crf: number;
@@ -30,6 +26,7 @@ export interface ImageTranscodeArgs {
 }
 
 export interface ImageTaskInfo {
+    type: "photo";
     input: ImageInfo[];
     output: string;
     args: ImageTranscodeArgs;
@@ -56,18 +53,6 @@ export interface VideoInfo {
     audio_bit_rate: number;
 }
 
-export interface VideoETAInfo {
-    codec: number;
-    pixel_count: number;
-    frame_count: number;
-    subtitle: boolean;
-
-    preset: number;
-    target_bit_rate: number;
-    lookahead: number;
-    keyint: number;
-    scd: boolean;
-}
 
 export interface VideoTranscodeArgs {
     pix_fmt: string;
@@ -84,12 +69,21 @@ export interface VideoTranscodeArgs {
 }
 
 export interface VideoTaskInfo {
+    type: "video" | "whisper" | "whisper_llm" | "whisper_video" | "whisper_video_llm";
     input: VideoInfo[];
     output: string;
     args: VideoTranscodeArgs;
     settings: TranscodeSettings;
 }
 
+
+export function videoOutputs(task: VideoTaskInfo) {
+    const stem = task.output.replace(/\.[^./]+$/, "");
+    const paths = task.type.includes("video") ? [task.output] : [];
+    if (task.args.subtitle) paths.push(`${stem}.${task.args.subtitle}.srt`);
+    if (task.args.tran) paths.push(`${stem}.${task.args.tran}.srt`);
+    return paths;
+}
 
 // LLM
 export interface LLMTranslateArgs {
@@ -98,6 +92,7 @@ export interface LLMTranslateArgs {
 }
 
 export interface LLMTaskInfo {
+    worker_id?: string | null;
     input: string; // Path
     output: string; // Path
     args: LLMTranslateArgs;

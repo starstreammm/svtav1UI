@@ -27,21 +27,19 @@ export function SettingSlider({
 }) {
 
     return (
-        <Box sx={{ display: "flex", alignItems: "center", gap: 3 }}>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 3, maxWidth: "100%", minWidth: 0 }}>
             <Slider
-                value={value ?? 0}
-                onChange={(e, newValue) => {
-                    onChange(newValue as number);
-                }}
+                value={value}
+                onChange={(_, newValue) => onChange(newValue as number)}
                 min={min}
                 max={max}
                 step={step}
-                sx={{ width: maxWidth }}
+                sx={{ width: maxWidth, minWidth: 0 }}
                 valueLabelDisplay="auto"
             />
 
             {field === false &&
-                <Box sx={field_width ? { width: 88 } : {}}>
+                <Box sx={field_width ? { width: 88, flexShrink: 0 } : {}}>
                     <Typography
                         variant="body1"
                         color="text.secondary"
@@ -53,7 +51,7 @@ export function SettingSlider({
 
             {field === true &&
                 <TextField
-                    value={Number(value)}
+                    value={value}
                     onChange={(e) => {
                         const v = Number(e.target.value);
                         if (!Number.isNaN(v)) {
@@ -64,7 +62,7 @@ export function SettingSlider({
                     }}
                     type="number"
                     size="small"
-                    sx={{ width: 88 }}
+                    sx={{ width: 88, flexShrink: 0 }}
                     slotProps={{
                         htmlInput: {
                             min,

@@ -1,56 +1,35 @@
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
 
-
-type StorageType = "local" | "session";
-
-export default function useLocalStorage<T>(key: string | null, defaultValue: T, type: StorageType) {
-    const isBrowser = typeof window !== "undefined";
-    const storage = isBrowser
-        ? type === "local"
-            ? localStorage
-            : sessionStorage
-        : null;
-
-    const [state, setState] = useState<T>(() => {
-        if (key === null || !storage) return defaultValue;
-
-        try {
-            const stored = storage.getItem(key);
-            return stored ? (JSON.parse(stored) as T) : defaultValue;
+// Path preferences now live on the manager. Never import another manager's paths.
+if (typeof window !== "undefined") {
+    try {
+        for (const key of ["inputPath", "outputPath", "multi-outputPath"]) {
+            localStorage.removeItem(key);
         }
-        catch {
+    } catch (error) {
+        console.warn("Could not remove old path preferences", error);
+    }
+}
+
+export default function useLocalStorage<T>(key: string, defaultValue: T) {
+    const [state, setState] = useState<T>(() => {
+        if (typeof window === "undefined") return defaultValue;
+        try {
+            const stored = localStorage.getItem(key);
+            return stored === null ? defaultValue : (JSON.parse(stored) as T);
+        } catch (error) {
+            console.warn("Could not read preference", key, error);
             return defaultValue;
         }
     });
 
     useEffect(() => {
-        if (key === null || !storage) return;
-
         try {
-            storage.setItem(key, JSON.stringify(state));
-        } catch {
-            // Handle storage errors (e.g., quota exceeded)
+            localStorage.setItem(key, JSON.stringify(state));
+        } catch (error) {
+            console.warn("Could not save preference", key, error);
         }
-    }, [key, state, storage]);
+    }, [key, state]);
 
-    const remove = () => {
-        if (key === null || !storage) return null;
-
-        storage.removeItem(key);
-        setState(defaultValue);
-    };
-
-    return [state, setState, remove] as const;
-}
-
-export function getLocalStorage(key: string, type: StorageType) {
-    if (typeof window === "undefined") return;
-    const storage = type === "local" ? localStorage : sessionStorage;
-    try {
-        const stored = (storage.getItem(key) as string | null)?.replaceAll('\"', '') ?? '';
-        return stored ? stored : new Error("Key not found in storage: " + key);
-    }
-    catch {
-        new Error("Failed to get localStorage item: " + key);
-    }
+    return [state, setState] as const;
 }

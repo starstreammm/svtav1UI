@@ -1,83 +1,36 @@
-import {
-    TableBody,
-    TableCell,
-    TableHead,
-    TableRow,
-    Button,
-} from '@mui/material';
-
-import { useEffect, useState } from 'react';
-
-import type { ApiFailed } from '~/models/failed';
+import { ClearHistoryButton, useHistory, useDeleteHistory } from "~/hooks/history";
 import { useFunctionHealth } from "~/hooks/health";
 import { videoTaskLock } from "~/insert/video/function";
-import { NoContent } from "~/components/no_content";
-import { TableListContainer } from "~/components/frame";
-import { fetchFailedTasks } from "./function";
-import { ClearConfirmDialog } from "./dialog";
-import { VideoFailedItem, ImageFailedItem, LLMFailedItem } from "./item";
+import { TaskList } from "~/components/task_list";
+import FailedItem from "./item";
 
 export default function Failed() {
     const health = useFunctionHealth();
-    const [tasks, setTasks] = useState<ApiFailed[]>([]);
-    const [clearOpen, setClearOpen] = useState(false);
-
-    useEffect(() => { fetchFailedTasks().then(setTasks); }, []);
-
-    if (tasks.length === 0) { return (<NoContent title="failed" />); }
-
+    const { data: tasks, isError } = useHistory("failed");
+    const remove = useDeleteHistory("failed");
     return (
-        <>
-            {clearOpen &&
-                <ClearConfirmDialog onClose={(cleared) => {
-                    setClearOpen(false);
-                    if (cleared) setTasks([]);
-                }} />
+        <TaskList
+            title="Failed"
+            tasks={tasks}
+            error={isError}
+            controls={!!tasks?.length && <ClearHistoryButton state="failed" />}
+        >
+            {(visible) =>
+                visible.map((task) => (
+                    <FailedItem
+                        key={task.uid}
+                        task={task}
+                        lock={
+                            task.type === "photo"
+                                ? health.image
+                                : task.type === "llm"
+                                  ? health.translator
+                                  : videoTaskLock(health, [task.args], !task.type.includes("video"))
+                        }
+                        onDelete={() => remove.mutate(task.uid)}
+                    />
+                ))
             }
-            <TableListContainer>
-                <TableHead>
-                    <TableRow>
-                        <TableCell className="col-1">Input</TableCell>
-                        <TableCell className="col-2">Output</TableCell>
-                        <TableCell className="no-wrap">Time</TableCell>
-                        <TableCell className="no-wrap">
-                            <Button
-                                variant="contained"
-                                color="primary"
-                                onClick={() => setClearOpen(true)}
-                            >
-                                Clear List
-                            </Button>
-                        </TableCell>
-                    </TableRow>
-                </TableHead>
-                <TableBody>
-                    {tasks.map((task, index) => {
-                        if (task.type === "video")
-                            return <VideoFailedItem
-                                lock={videoTaskLock(health, [task.args])}
-                                key={task.uid}
-                                task={task}
-                                onDelete={() => setTasks(tasks.filter(t => t.uid !== task.uid))}
-                            />;
-                        if (task.type === "image")
-                            return <ImageFailedItem
-                                lock={health.image}
-                                key={task.uid}
-                                task={task}
-                                onDelete={() => setTasks(tasks.filter(t => t.uid !== task.uid))}
-                            />;
-                        if (task.type === "llm")
-                            return <LLMFailedItem
-                                lock={health.translator}
-                                key={task.uid}
-                                task={task}
-                                onDelete={() => setTasks(tasks.filter(t => t.uid !== task.uid))}
-                            />;
-                        return null;
-                    })}
-                </TableBody>
-            </TableListContainer>
-        </>
+        </TaskList>
     );
 }

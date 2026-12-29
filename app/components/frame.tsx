@@ -1,38 +1,42 @@
-import {
-    Box,
-    TableContainer,
-    Table,
-    TableRow,
-    TableCell,
-    Grid,
-    Collapse,
-    Typography,
-} from '@mui/material';
+import { Box, Grid, Paper, Typography } from "@mui/material";
+import Input from "@mui/icons-material/SouthEastRounded";
+import Output from "@mui/icons-material/ArrowOutwardRounded";
+import Tune from "@mui/icons-material/TuneRounded";
 
-export function NobarOverflow({
-    children,
-    gap = 0,
-    width = "100%",
-}: {
-    children: React.ReactNode,
-    gap?: number,
-    width?: string,
-}) {
+export function autoHideScrollbar(element: HTMLElement | null) {
+    if (!element) return;
+    let timeout: number;
+    const showScrollbar = () => {
+        element.dataset.scrolling = "true";
+        window.clearTimeout(timeout);
+        timeout = window.setTimeout(() => delete element.dataset.scrolling, 833);
+    };
+    element.addEventListener("scroll", showScrollbar);
+    return () => {
+        element.removeEventListener("scroll", showScrollbar);
+        window.clearTimeout(timeout);
+        delete element.dataset.scrolling;
+    };
+}
+
+export function NobarOverflow({ children, gap = 0 }: { children: React.ReactNode; gap?: number }) {
     return (
-        <Box sx={{
-            gap: gap,
-            display: "flex",
-            flexDirection: "column",
-            width: width,
-            height: "100%",
-            overflowY: "scroll",
-            overflowX: "hidden",
-            scrollbarWidth: 'none',     // Firefox
-            msOverflowStyle: 'none',    // IE 10+
-            '&::-webkit-scrollbar': {   // Chrome / Safari
-                display: 'none',
-            },
-        }}>
+        <Box
+            sx={{
+                gap: gap,
+                display: "flex",
+                flexDirection: "column",
+                width: "100%",
+                height: "100%",
+                overflowY: "scroll",
+                overflowX: "hidden",
+                scrollbarWidth: "none", // Firefox
+                "&::-webkit-scrollbar": {
+                    // Chrome / Safari
+                    display: "none",
+                },
+            }}
+        >
             {children}
         </Box>
     );
@@ -64,93 +68,35 @@ export function ColumnWidth({
     );
 }
 
-
-
-export function TableListContainer({ children, ref }: { children: React.ReactNode, ref?: React.Ref<HTMLTableElement> }) {
+export function GridContainer({ children }: { children: React.ReactNode }) {
     return (
-        <TableContainer
-            ref={ref}
-            component={Box}
-            sx={{
-                overflowY: "auto",
-                scrollbarWidth: "none",
-                "&::-webkit-scrollbar": {
-                    display: "none",
-                },
-            }}
-        >
-            <Table stickyHeader sx={{
-                width: "100%",
-                tableLayout: 'auto',
-
-                '& .col-1': {
-                    width: '33%',
-                    overflowWrap: 'anywhere',
-                    wordBreak: 'break-word',
-                },
-
-                '& .col-2': {
-                    width: '67%',
-                    overflowWrap: 'anywhere',
-                    wordBreak: 'break-word',
-                },
-
-                '& .no-wrap': {
-                    whiteSpace: 'nowrap',
-                },
-            }}>
-                {children}
-            </Table>
-        </TableContainer>
-    );
-}
-
-
-
-export function GridContainer({ children, extend, colSpan = 6 }: {
-    children: React.ReactNode;
-    extend?: boolean;
-    colSpan?: number;
-}) {
-    return (
-        <TableRow sx={{ p: 0, m: 0 }}>
-            <TableCell colSpan={colSpan} sx={{ p: 0, m: 0 }}>
-                <Collapse in={extend} timeout="auto" unmountOnExit>
-                    <Grid container spacing={1} sx={{ m: 3 }}>
-                        {children}
-                    </Grid>
-                </Collapse>
-            </TableCell>
-        </TableRow>
-    );
-}
-
-export function GridColumn({ children, title, size = 4 }: {
-    children: React.ReactNode;
-    title: string;
-    size?: number;
-}) {
-    return (
-        <Grid
-            size={size}
-            sx={{
-                display: "flex",
-                justifyContent: "start",
-                flexDirection: "column",
-                alignItems: "start",
-            }}
-        >
-            <Typography
-                variant="h6"
-                sx={{
-                    mb: 1,
-                    fontWeight: "bold",
-                    color: "text.secondary",
-                }}
-            >
-                {title}
-            </Typography>
+        <Grid container spacing={{ xs: 1.5, sm: 2 }} sx={{ alignItems: "start" }}>
             {children}
-        </Grid >
+        </Grid>
+    );
+}
+
+export function GridColumn({
+    title,
+    children,
+}: {
+    title: "Input" | "Output" | "Encoding";
+    children: React.ReactNode;
+}) {
+    const Icon = { Input, Output, Encoding: Tune }[title];
+    return (
+        <Grid size={{ xs: 12, md: title === "Encoding" ? 12 : 6 }}>
+            <Paper component="section" className="island task-island">
+                <Typography
+                    component="h3"
+                    variant="subtitle1"
+                    sx={{ display: "flex", alignItems: "center", gap: 1, fontWeight: 700 }}
+                >
+                    <Icon fontSize="small" sx={{ color: "text.secondary" }} />
+                    {title}
+                </Typography>
+                {children}
+            </Paper>
+        </Grid>
     );
 }

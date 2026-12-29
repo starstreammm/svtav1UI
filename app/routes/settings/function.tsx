@@ -1,92 +1,65 @@
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { TranscodeSettings, TranslatorSettings } from "~/models/settings";
+import type { SystemSettings, TranscodeSettings, TranslatorSettings } from "~/models/settings";
 import { api } from "~/hooks/api";
-import { getLocalStorage } from "~/hooks/storage";
 import { pushError } from "~/components/error_popout";
 
+type Settings = { system: SystemSettings; transcode: TranscodeSettings; translator: TranslatorSettings };
 
-const apiUrl = getLocalStorage("apiUrl", "local");
-
-
-export async function fetchTranscodeSettings(): Promise<TranscodeSettings> {
+async function fetchSettings<K extends keyof Settings>(name: K) {
     try {
-        const res = await api.get(`${apiUrl}/settings/transcode`).json<TranscodeSettings>()
-        return res;
-    }
-    catch (error) {
-        pushError(error, "Fetch Transcode settings");
+        return await api.get(`settings/${name}`).json<Settings[K]>();
+    } catch (error) {
+        pushError(error, `Fetch ${name} settings`);
         throw error;
     }
 }
 
-
-async function fetchTranslatorSettings(apiUrl: string): Promise<TranslatorSettings> {
-    try {
-        const res = await api.get(`${apiUrl}/settings/translator`).json<TranslatorSettings>()
-        return res;
-    }
-    catch (error) {
-        pushError(error, "Fetch Translator settings");
-        throw error;
-    }
+// A draft belongs to one editor. Never save it back to the global defaults.
+export function useTaskSettings(initial?: TranscodeSettings) {
+    const [draft, setSettings] = useState(initial);
+    const { data, isError, refetch } = useQuery({
+        queryKey: ["taskTranscodeSettings"],
+        queryFn: () => fetchSettings("transcode"),
+        enabled: !initial,
+        staleTime: Infinity,
+        gcTime: 0,
+        retry: false,
+    });
+    return {
+        settings: draft ?? data,
+        setSettings,
+        isError,
+        reset: async () => {
+            const result = await refetch();
+            if (result.isSuccess) setSettings(result.data);
+        },
+    };
 }
 
-
-export async function updateTranscodeSettings(settings: TranscodeSettings): Promise<TranscodeSettings> {
-    try {
-        const res = await api.post(`${apiUrl}/settings/transcode`, { json: settings }).json<TranscodeSettings>()
-        return res;
-    }
-    catch (error) {
-        pushError(error, "Update Transcode settings");
-        throw error;
-    }
-}
-
-
-async function updateTranslatorSettings(apiUrl: string, settings: TranslatorSettings): Promise<TranslatorSettings> {
-    try {
-        const res = await api.post(`${apiUrl}/settings/translator`, { json: settings }).json<TranslatorSettings>()
-        return res;
-    }
-    catch (error) {
-        pushError(error, "Update Translator settings");
-        throw error;
-    }
-}
-
-export function useTranslatorSettings() {
-    const url = getLocalStorage("apiUrl", "local");
-    const apiUrl = typeof url === "string" ? url : "";
-    const queryClient = useQueryClient();
-    const queryKey = ["translatorSettings", apiUrl];
+export function useSettings<K extends keyof Settings>(name: K) {
+    const client = useQueryClient();
+    const id = `${name}Settings`;
+    const queryKey = [id];
     const query = useQuery({
         queryKey,
-        queryFn: () => fetchTranslatorSettings(apiUrl),
-        enabled: Boolean(apiUrl),
+        queryFn: () => fetchSettings(name),
         retry: false,
     });
     const save = useMutation({
         mutationKey: queryKey,
-        scope: { id: `translatorSettings:${apiUrl}` },
-        mutationFn: (settings: TranslatorSettings) => updateTranslatorSettings(apiUrl, settings),
-        onSuccess: (settings) => queryClient.setQueryData(queryKey, settings),
-        onSettled: () => queryClient.invalidateQueries({ queryKey: ["health", apiUrl] }),
+        scope: { id },
+        mutationFn: (settings: Settings[K]) =>
+            api.post(`settings/${name}`, { json: settings }).json<Settings[K]>(),
+        onSuccess: (settings) => client.setQueryData(queryKey, settings),
+        onError: (error) => pushError(error, `Update ${name} settings`),
+        onSettled: () => {
+            if (name === "translator") return client.invalidateQueries({ queryKey: ["health"] });
+        },
     });
     return {
         config: save.isPending ? save.variables : query.data,
         update: save.mutate,
         isError: query.isError,
     };
-}
-
-export async function fetchBackendVersion(): Promise<string> {
-    try {
-        const res = await api.get(`${apiUrl}/settings/version`).json<string>();
-        return res;
-    }
-    catch (error) {
-        pushError(error, "Fetch backend version");
-        throw error;
-    }
 }

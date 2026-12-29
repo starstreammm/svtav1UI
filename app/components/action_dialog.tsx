@@ -1,4 +1,5 @@
-import { Dialog, type DialogProps } from "@mui/material";
+import { Button, Dialog, DialogActions, DialogTitle, type ButtonProps, type DialogProps } from "@mui/material";
+import { useState } from "react";
 
 /** Enter activates the marked primary action; MUI routes Escape to onClose. */
 export default function ActionDialog({ onKeyDown, ...props }: DialogProps) {
@@ -25,7 +26,7 @@ export default function ActionDialog({ onKeyDown, ...props }: DialogProps) {
                 if (target.closest('[role="dialog"]') !== dialog) return;
                 if (
                     target.closest(
-                        'button, [role="button"], [role="combobox"], [role="listbox"], [role="menu"]',
+                        'button, summary, [role="button"], [role="combobox"], [role="listbox"], [role="menu"]',
                     )
                 )
                     return;
@@ -39,5 +40,41 @@ export default function ActionDialog({ onKeyDown, ...props }: DialogProps) {
                 if (confirm && !confirm.disabled) confirm.click();
             }}
         />
+    );
+}
+
+export function ConfirmButton({
+    question,
+    onConfirm,
+    ...props
+}: Omit<ButtonProps, "onClick"> & { question: string; onConfirm: () => void }) {
+    const [open, setOpen] = useState(false);
+    const close = () => setOpen(false);
+
+    return (
+        <>
+            <Button {...props} onClick={() => setOpen(true)} />
+            {open && (
+                <ActionDialog open onClose={close}>
+                    <DialogTitle>{question}</DialogTitle>
+                    <DialogActions>
+                        <Button variant="outlined" color="error" onClick={close}>
+                            Cancel
+                        </Button>
+                        <Button
+                            variant="contained"
+                            color="primary"
+                            data-dialog-confirm
+                            onClick={() => {
+                                close();
+                                onConfirm();
+                            }}
+                        >
+                            Confirm
+                        </Button>
+                    </DialogActions>
+                </ActionDialog>
+            )}
+        </>
     );
 }

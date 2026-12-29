@@ -1,11 +1,7 @@
 import type { LLMTaskInfo } from '~/models/task';
 import { type LanguageKey, Language } from '~/models/const';
 import { api } from "~/hooks/api";
-import { getLocalStorage } from "~/hooks/storage";
 import { pushError } from "~/components/error_popout";
-
-const apiUrl = getLocalStorage("apiUrl", "local");
-
 
 export function getOriginalLanguage(path: string): LanguageKey {
     const match = path.match(/\.([^\.]+)\.srt$/);
@@ -24,7 +20,7 @@ export function getOutputPath(path: string, destinationLanguage: LanguageKey): s
 
 export async function submitTask(task: LLMTaskInfo, update?: number) {
     try {
-        await api.post(`${apiUrl}/task/submit/llm`, {
+        await api.post("task/submit/llm", {
             json: task,
             searchParams: update === undefined ? undefined : { update },
         });
