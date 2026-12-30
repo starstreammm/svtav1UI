@@ -7,10 +7,10 @@ import type { SystemSettings } from "~/models/settings";
 import { api } from "~/hooks/api";
 import { pushError } from "~/components/error_popout";
 import { UI_VERSION } from "~/models/const";
-import { SettingItemFrame, SettingSection, SettingTitleFrame } from "~/routes/settings/components/frame";
+import { SettingItemFrame, SettingSection, SettingsStatus, SettingTitleFrame } from "~/components/settings/frame";
 import { islandGap } from "~/theme";
-import { OutputPolicy, RetrySetting } from "./components/transcode";
-import { useSettings } from "./function";
+import { OutputPolicy, RetrySetting } from "~/components/settings/transcode";
+import { useSettings } from "~/hooks/settings";
 import { defaultSystemConfig, defaultTaskConfig } from "./default";
 
 export default function SystemSettingPage() {
@@ -34,11 +34,7 @@ export default function SystemSettingPage() {
 
     const settings = system.config;
     if (!config || !settings) {
-        return (
-            <Typography>
-                {isError || system.isError ? "System settings unavailable." : "Loading settings…"}
-            </Typography>
-        );
+        return <SettingsStatus name="System" isError={isError || system.isError} />;
     }
 
     const draft = prefixes ?? settings;

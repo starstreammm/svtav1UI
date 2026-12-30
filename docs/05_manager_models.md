@@ -23,6 +23,8 @@
 | `LLMTaskInfo` | `type="llm"` by default. SRT paths `input` and `output`, plus `args: LLMTranslateArgs` and optional `worker_id` (null for the default worker). No embedded transcode settings. |
 | `Message` | One prompt entry: `role` is `system`, `user` or `assistant`; `content` is a string. |
 
+Video and photo submissions accept nullable `transcode_worker_id`. Videos also accept `whisper_worker_id` and `llm_worker_id`. Each explicit ID must match an enabled stage and a configured worker with that capability. Null media IDs allow any eligible worker; null translation IDs use the default when translation enters its queue.
+
 `VideoInfo.validate_audio_bit_rate(v)` caps rates above 256000 and raises positive rates below 128000 to 128000. Zero represents missing audio. `VideoTaskInfo.validate_pipeline()` matches languages and bitrate to the requested stages and checks that the sum of the clip durations exceeds the combined start and end trims.
 
 ## Settings

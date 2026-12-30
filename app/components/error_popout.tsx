@@ -5,11 +5,7 @@ import { HTTPError, TimeoutError } from "ky";
 
 let openMsg = true;
 
-export function pushMsg(
-    text: string,
-    level: VariantType = "info",
-    timeout: number = 6000,
-) {
+export function pushMsg(text: string, level: VariantType) {
     if (!openMsg) return;
 
     enqueueSnackbar(text, {
@@ -22,7 +18,7 @@ export function pushMsg(
                 <CloseRoundedIcon sx={{ color: "white" }} />
             </IconButton>
         ),
-        autoHideDuration: timeout,
+        autoHideDuration: 6000,
         preventDuplicate: true,
     });
 }

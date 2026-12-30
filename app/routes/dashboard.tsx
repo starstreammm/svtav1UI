@@ -7,6 +7,8 @@ import {
     CircularProgress,
     Collapse,
     Divider,
+    IconButton,
+    Tooltip,
     LinearProgress,
     Paper,
     Stack,
@@ -14,49 +16,141 @@ import {
 } from "@mui/material";
 import ExpandMore from "@mui/icons-material/ExpandMoreRounded";
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Load, PauseButton } from "~/components/fleet";
+import { api } from "~/hooks/api";
+import { TaskDialog } from "~/components/task_list";
+import TaskDetails from "~/components/task_details";
+import type { ApiRunning } from "~/models/running";
+import type { TaskInfo } from "~/models/task";
 import { useNavigate } from "react-router";
 import { ConfirmButton } from "~/components/action_dialog";
-import { PhotoSummary } from "~/components/task_info";
-import { type FleetDevice, deviceName, Load, PauseButton, useFleet, useFleetAction } from "~/hooks/fleet";
+import { formatBytes, PhotoSummary, TaskFields, type TaskField } from "~/components/task_info";
+import { type FleetDevice, deviceName, useFleet, useFleetAction } from "~/hooks/fleet";
 import { duration, eta } from "~/models/duration";
 import { islandGap } from "~/theme";
 
 const labels = { video: "Video", photo: "Photos", whisper: "Whisper", llm: "Translation" };
-interface Task {
-    uid: number;
-    device: string;
-    kind: keyof typeof labels;
-    progress: number;
-    elapsed: number;
-    eta: number;
-    phase: string;
-    suspended: boolean;
-    detail: string;
-    inputs: string[];
-    photo_folder: string | null;
-    outputs: string[];
-    args: Record<string, unknown>;
-    retry: number;
+const phases = {
+    checking: "Checking inputs",
+    audio: "Extracting audio",
+    whisper: "Transcribing",
+    video: "Encoding video",
+    photo: "Encoding photos",
+    llm: "Translating",
+    publishing: "Publishing",
+};
+
+function ProgressPanel({ task }: { task: ApiRunning }) {
+    const action = useFleetAction();
+    const { metrics, phase, media_seconds: total } = task;
+    const fields: TaskField[] = [
+        ["Elapsed", duration(task.elapsed)],
+        ["Remaining", eta(task.eta)],
+    ];
+    if (total && (phase === "video" || phase === "audio" || phase === "whisper")) {
+        fields.push(["Media processed", `${duration((total * task.progress) / 100)} / ${duration(total)}`]);
+    }
+    if (phase === "photo") {
+        const completed = Math.round((task.progress * task.inputs.length) / 100);
+        fields.push(["Completed", `${completed} / ${task.inputs.length}`]);
+        if (completed < task.inputs.length) {
+            fields.push(["Current photo", task.inputs[completed].split("/").pop()!, "full"]);
+        }
+    }
+    if (phase === "video" || phase === "audio") {
+        if (metrics.speed) fields.push(["Speed", metrics.speed]);
+        if (metrics.bitrate) fields.push(["Bitrate", metrics.bitrate]);
+        if (metrics.total_size && /^\d+$/.test(metrics.total_size)) {
+            fields.push(["Output size", formatBytes(Number(metrics.total_size))]);
+        }
+        if (phase === "video") {
+            if (metrics.frame) fields.push(["Frame", metrics.frame]);
+            if (metrics.fps) fields.push(["FPS", metrics.fps]);
+            if (metrics.stream_0_0_q) fields.push(["QP", metrics.stream_0_0_q]);
+            if (metrics.dup_frames) fields.push(["Duplicated", metrics.dup_frames]);
+            if (metrics.drop_frames) fields.push(["Dropped", metrics.drop_frames]);
+        }
+    }
+    return (
+        <Stack
+            sx={{
+                m: 1,
+                mt: 0,
+                p: 2,
+                gap: 2,
+                bgcolor: "action.hover",
+                borderRadius: "14px",
+                overflowWrap: "anywhere",
+            }}
+        >
+            <Stack
+                direction="row"
+                sx={{ alignItems: "center", gap: 1, justifyContent: "space-between", flexWrap: "wrap" }}
+            >
+                <Typography variant="body2" sx={{ fontWeight: 650 }}>
+                    {task.detail || phases[phase]}
+                </Typography>
+                <ConfirmButton
+                    size="small"
+                    color="error"
+                    disabled={action.isPending}
+                    question="Cancel this task and move it to Failed?"
+                    onConfirm={() => action.mutate({ path: `task/running/cancel?uid=${task.uid}` })}
+                >
+                    Cancel task
+                </ConfirmButton>
+            </Stack>
+            <TaskFields items={fields} />
+        </Stack>
+    );
 }
 
-function RunningTask({ task, name }: { task: Task; name: string }) {
-    const [expanded, setExpanded] = useState(false);
-    const action = useFleetAction();
+function RunningDialog({ task, onClose }: { task: ApiRunning; onClose: () => void }) {
+    const { data, isError } = useQuery({
+        queryKey: ["task/running", task.uid],
+        queryFn: ({ signal }) =>
+            api.get("task/running", { searchParams: { uid: task.uid }, signal }).json<TaskInfo>(),
+        retry: false,
+        gcTime: 0,
+    });
     return (
-        <Box sx={{ py: 2 }}>
+        <TaskDialog task={task} onClose={onClose}>
+            {isError ? (
+                <Alert severity="error">Could not load running task details.</Alert>
+            ) : data ? (
+                <TaskDetails task={data} />
+            ) : (
+                <LinearProgress aria-label="Loading task details" />
+            )}
+        </TaskDialog>
+    );
+}
+
+function RunningTask({ task }: { task: ApiRunning }) {
+    const [expanded, setExpanded] = useState(false);
+    const [details, setDetails] = useState(false);
+    const toggle = expanded ? "Hide progress details" : "Show progress details";
+    return (
+        <Paper className="island" sx={{ position: "relative", minWidth: 0 }}>
             <ButtonBase
-                aria-expanded={expanded}
-                onClick={() => setExpanded(!expanded)}
-                sx={{ width: "100%", display: "flex", textAlign: "left", gap: 1.5 }}
+                component="div"
+                aria-haspopup="dialog"
+                onClick={() => setDetails(true)}
+                sx={{
+                    display: "grid",
+                    gridTemplateColumns: "minmax(0, 1fr) auto",
+                    gap: 1.5,
+                    p: { xs: 2, sm: 2.5 },
+                    width: "100%",
+                    textAlign: "left",
+                    borderRadius: "inherit",
+                    "&:hover": { bgcolor: "action.hover" },
+                    "&.Mui-focusVisible": { outline: "2px solid currentColor", outlineOffset: -2 },
+                }}
             >
-                <Chip
-                    size="small"
-                    variant="outlined"
-                    sx={{ borderColor: "primary.main" }}
-                    label={labels[task.kind]}
-                />
-                <Box sx={{ flex: 1, minWidth: 0 }}>
-                    <Typography noWrap sx={{ fontWeight: 600 }}>
+                <Box sx={{ minWidth: 0 }}>
+                    <Typography noWrap component="div" sx={{ fontWeight: 650 }}>
                         {task.photo_folder ? (
                             <PhotoSummary folder={task.photo_folder} count={task.inputs.length} />
                         ) : (
@@ -67,45 +161,53 @@ function RunningTask({ task, name }: { task: Task; name: string }) {
                         )}
                     </Typography>
                     <Typography variant="body2" color="text.secondary" noWrap>
-                        {name} ·{" "}
-                        {task.suspended
-                            ? "Paused"
-                            : task.phase === "audio"
-                              ? "Extracting audio · " + task.detail
-                              : task.detail}
+                        {task.worker_name} · {task.suspended ? "Paused" : phases[task.phase]}
                     </Typography>
                 </Box>
-                <Typography sx={{ fontWeight: 650 }}>{task.progress.toFixed(1)}%</Typography>
-                <ExpandMore sx={{ transform: expanded ? "rotate(180deg)" : undefined }} />
-            </ButtonBase>
-            <LinearProgress
-                aria-label="Task progress"
-                variant="determinate"
-                value={task.progress}
-                sx={{ my: 1.5 }}
-            />
-            <Typography variant="caption">
-                #{task.uid} · {duration(task.elapsed)} elapsed · ETA {eta(task.eta)}
-            </Typography>
-            <Collapse in={expanded} unmountOnExit>
-                <Stack spacing={1} sx={{ mt: 2, overflowWrap: "anywhere" }}>
-                    <Typography variant="body2">Input: {task.inputs.join(", ")}</Typography>
-                    <Typography variant="body2">Output: {task.outputs.join(", ")}</Typography>
-                    <Typography variant="body2">Retries: {task.retry}</Typography>
-                    <Box component="pre" sx={{ fontSize: 13, whiteSpace: "pre-wrap" }}>
-                        {JSON.stringify(task.args, null, 4)}
-                    </Box>
-                    <ConfirmButton
-                        color="error"
-                        disabled={action.isPending}
-                        question="Cancel this task and move it to Failed?"
-                        onConfirm={() => action.mutate({ path: `task/running/cancel?uid=${task.uid}` })}
-                    >
-                        Cancel task
-                    </ConfirmButton>
+                <Typography sx={{ mr: 5, fontSize: { xs: "1rem", sm: "1.25rem" }, fontWeight: 700 }}>
+                    {task.progress.toFixed(1)}%
+                </Typography>
+                <LinearProgress
+                    aria-label="Task progress"
+                    variant="determinate"
+                    value={task.progress}
+                    color={task.suspended ? "warning" : "primary"}
+                    sx={{ gridColumn: "1 / -1" }}
+                />
+                <Stack
+                    direction="row"
+                    sx={{ gridColumn: "1 / -1", gap: 1, alignItems: "center", flexWrap: "wrap" }}
+                >
+                    <Chip size="small" variant="outlined" label={labels[task.kind]} />
+                    <Typography variant="caption" color="text.secondary" sx={{ mr: "auto" }}>
+                        #{task.uid}
+                    </Typography>
+                    <Typography variant="caption">
+                        {duration(task.elapsed)} elapsed · ETA {eta(task.eta)}
+                    </Typography>
                 </Stack>
+            </ButtonBase>
+            <Tooltip title={toggle}>
+                <IconButton
+                    aria-label={toggle}
+                    aria-expanded={expanded}
+                    aria-controls={expanded ? `progress-${task.uid}` : undefined}
+                    onClick={() => setExpanded(!expanded)}
+                    sx={{
+                        position: "absolute",
+                        top: { xs: 2, sm: 2.5 },
+                        right: 1.5,
+                        bgcolor: expanded ? "action.selected" : "action.hover",
+                    }}
+                >
+                    <ExpandMore sx={{ transform: expanded ? "rotate(180deg)" : undefined }} />
+                </IconButton>
+            </Tooltip>
+            <Collapse in={expanded} id={`progress-${task.uid}`} unmountOnExit>
+                <ProgressPanel task={task} />
             </Collapse>
-        </Box>
+            {details && <RunningDialog task={task} onClose={() => setDetails(false)} />}
+        </Paper>
     );
 }
 
@@ -113,13 +215,12 @@ export default function Dashboard() {
     const navigate = useNavigate();
     const { data, isError } = useFleet<{
         devices: FleetDevice[];
-        running: Task[];
+        running: ApiRunning[];
         waiting: number;
         failed: number;
     }>("dashboard");
     if (isError) return <Alert severity="error">Could not refresh the dashboard.</Alert>;
     if (!data) return <CircularProgress aria-label="Loading dashboard" />;
-    const names = new Map(data.devices.map((d) => [d.id, deviceName(d)]));
     return (
         <Stack sx={{ gap: islandGap }}>
             <Paper className="island" sx={{ p: 3 }}>
@@ -153,31 +254,23 @@ export default function Dashboard() {
                     gap: islandGap,
                 }}
             >
-                <Paper className="island" sx={{ p: 3, minWidth: 0 }}>
-                    <Typography variant="h6" sx={{ fontWeight: 650 }}>
-                        Running tasks · {data.running.length}
-                    </Typography>
-                    <Stack divider={<Divider />}>
-                        {data.running.map((task) => (
-                            <RunningTask
-                                key={task.uid}
-                                task={task}
-                                name={
-                                    task.device === "manager"
-                                        ? "Manager API"
-                                        : (names.get(task.device) ?? "Disconnected")
-                                }
-                            />
-                        ))}
-                    </Stack>
-                    {!data.running.length && (
-                        <Typography color="text.secondary" sx={{ py: 4 }}>
-                            {data.waiting
-                                ? "Waiting for an available worker or manager."
-                                : "No tasks running. Add a task from the menu."}
+                <Stack sx={{ minWidth: 0, gap: 1.5 }}>
+                    <Paper className="island" sx={{ p: 3 }}>
+                        <Typography variant="h6" sx={{ fontWeight: 650 }}>
+                            Running tasks · {data.running.length}
                         </Typography>
-                    )}
-                </Paper>
+                        {!data.running.length && (
+                            <Typography color="text.secondary" sx={{ py: 4 }}>
+                                {data.waiting
+                                    ? "Waiting for an available worker or manager."
+                                    : "No tasks running. Add a task from the menu."}
+                            </Typography>
+                        )}
+                    </Paper>
+                    {data.running.map((task) => (
+                        <RunningTask key={task.uid} task={task} />
+                    ))}
+                </Stack>
                 <Paper className="island" sx={{ p: 3, minWidth: 0 }}>
                     <Stack
                         direction="row"
@@ -198,7 +291,7 @@ export default function Dashboard() {
                                     sx={{ alignItems: "center", justifyContent: "space-between", gap: 1 }}
                                 >
                                     <Typography noWrap sx={{ fontWeight: 600 }}>
-                                        {names.get(d.id)}
+                                        {deviceName(d)}
                                     </Typography>
                                     <PauseButton device={d} />
                                 </Stack>

@@ -1,18 +1,19 @@
 import { EditorDialog, EditorContent, IslandHeader } from "../editor_layout";
 import EditorActions, { TaskSettingsStatus } from "../editor_actions";
-import { Button, Typography, Paper, Switch } from "@mui/material";
+import { Button, Typography, Paper } from "@mui/material";
 import { useState, useRef } from "react";
 import { useNavigate } from "react-router";
 
 import type { ImageInfo, ImageTaskInfo } from "~/models/task";
 import type { ImageWaiting } from "~/models/waiting";
-import { useFunctionHealth } from "~/hooks/health";
+import { mediaWorkerLock, useFunctionHealth, useHealthQuery } from "~/hooks/health";
 import { pushMsg } from "~/components/error_popout";
 import { NobarOverflow } from "~/components/frame";
 import { useOutputDirectory } from "~/components/path_dialog";
-import { SettingItemFrame } from "~/routes/settings/components/frame";
-import { OutputPolicy, PhotoSettings, RetrySetting } from "~/routes/settings/components/transcode";
-import { useTaskSettings } from "~/routes/settings/function";
+import WorkerSelector from "~/components/worker_selector";
+import { SettingItemFrame, SettingSwitch } from "~/components/settings/frame";
+import { OutputPolicy, PhotoSettings, RetrySetting } from "~/components/settings/transcode";
+import { useTaskSettings } from "~/hooks/settings";
 import { probeInputs, submitTask } from "../media";
 import InputPart from "../file_selector";
 import { appendUniqueFiles, findDuplicatePath } from "../file_paths";
@@ -32,12 +33,15 @@ export default function ImageInsertTaskDialog({
     onCancel: () => void;
 }) {
     const navigate = useNavigate();
-    const { image: lock } = useFunctionHealth();
+    const { image } = useFunctionHealth();
+    const { data } = useHealthQuery(false);
 
     const initialTask = edit_task ?? retry_task;
     const directory = useOutputDirectory("output", initialTask?.output);
     const { settings, setSettings, isError } = useTaskSettings(initialTask?.settings);
     const [priority, setPriority] = useState(false);
+    const [workerId, setWorkerId] = useState(initialTask?.transcode_worker_id ?? null);
+    const lock = image ?? mediaWorkerLock(data?.media_workers, "photo", workerId);
     const [files, setFiles] = useState<ImageInfo[]>(initialTask?.input ?? []);
     const [args, setArgs] = useState(initialTask?.args);
     const [rotate, setRotate] = useState(false);
@@ -60,6 +64,7 @@ export default function ImageInsertTaskDialog({
         submitTask(
             {
                 type: "photo",
+                transcode_worker_id: workerId,
                 input: files,
                 output: directory.value,
                 args: { crf, cpu_used },
@@ -142,9 +147,18 @@ export default function ImageInsertTaskDialog({
                 <Paper className="island">
                     <IslandHeader title="Settings" />
                     <NobarOverflow>
-                        <SettingItemFrame title="Priority" desc="Move this task to the front of the queue.">
-                            <Switch checked={priority} onChange={(e) => setPriority(e.target.checked)} />
-                        </SettingItemFrame>
+                        <WorkerSelector
+                            kind="photo"
+                            workers={data?.media_workers}
+                            value={workerId}
+                            onChange={setWorkerId}
+                        />
+                        <SettingSwitch
+                            title="Priority"
+                            desc="Move this task to the front of the queue."
+                            checked={priority}
+                            onChange={setPriority}
+                        />
                         <OutputPolicy settings={settings} onChange={setSettings} />
                         <RetrySetting settings={settings} onChange={setSettings} editor="photo" />
                         <PhotoSettings

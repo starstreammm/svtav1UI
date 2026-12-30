@@ -11,22 +11,41 @@ export interface FunctionHealth {
     auto_translator: string | null;
 }
 
+interface Worker {
+    id: string;
+    name: string;
+    online: boolean;
+    paused: boolean;
+}
+
+export interface LLMWorker extends Worker {
+    model: string;
+    virtual: boolean;
+}
+
+export interface MediaWorker extends Worker {
+    kinds: ("video" | "photo" | "whisper")[];
+}
+
 interface HealthResponse {
     status: string;
     active: ("video" | "photo" | "whisper" | "llm")[];
     functions: FunctionHealth;
+    media_workers: MediaWorker[];
     llm_default: string | null;
-    llm_workers: {
-        id: string;
-        name: string;
-        model: string;
-        virtual: boolean;
-        paused: boolean;
-        online: boolean;
-    }[];
+    llm_workers: LLMWorker[];
 }
 
-export type LLMWorker = HealthResponse["llm_workers"][number];
+export function mediaWorkerLock(
+    workers: MediaWorker[] | undefined,
+    kind: MediaWorker["kinds"][number],
+    id: string | null,
+) {
+    if (id && workers && !workers.some((worker) => worker.id === id && worker.kinds.includes(kind))) {
+        return kind === "whisper" ? "Choose another Whisper worker." : "Choose another transcode worker.";
+    }
+    return null;
+}
 
 export function useHealthQuery(poll = true) {
     return useQuery({

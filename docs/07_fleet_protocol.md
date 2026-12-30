@@ -12,7 +12,7 @@ Workers default to the ports below. For remapped ports, use `svt-worker pair TOK
 | --- | --- | --- | --- |
 | `/svt.v5.Fleet/Enroll` | TLS, 33300 | `Enrollment` | Issued credentials; creates a paused device. |
 | `/svt.v5.Fleet/Refresh` | mTLS, 33301 | Empty envelope | Replacement credentials for the same UUID. |
-| `/svt.v5.Fleet/Heartbeat` | mTLS, 33301 | `Heartbeat` | Contact timing plus `cancel: string[]`, `recheck: boolean`, `suspend: boolean` and `job: assignment or null`. |
+| `/svt.v5.Fleet/Heartbeat` | mTLS, 33301 | `Heartbeat` | Contact timing plus `cancel: string[]`, `recheck: boolean`, `suspend: boolean`, optional `keep_llm: boolean` and `job: assignment or null`. |
 
 **Contact timing** is `{last_contact, expires}` in Unix seconds. **Issued credentials** add `id` (worker UUID), `cert` and `key` (PEM strings). Keep the response private. The inactivity deadline is separate from the certificate's X.509 validity.
 
@@ -25,8 +25,10 @@ Workers default to the ports below. For remapped ports, use `svt-worker pair TOK
 | `Enrollment` | `code` (secret portion only) and `inventory: Inventory`. |
 | `Inventory` | Strings `name, cpu, gpu, os, memory_info` (last defaults to empty), integer `cores`, positive total `memory` bytes, string maps `tools` and `plugins`, booleans `ffmpeg, whisper, whisper_gpu, whisper_npu`, numeric `benchmark_seconds` (zero if unavailable). Here `cpu` is the CPU model. |
 | `ToolPresence` | Booleans `ffmpeg`, `whisper` and list of plugin names `llm`. File presence only. |
-| `Report` | String `lease`, `phase` (video/photo/audio/whisper/llm), phase-active `seconds`, prior `audio_seconds` for recognition, `photo_seconds` for completed photo jobs, numeric phase `progress` (0–100), `detail` (up to 4096 characters), `state` (`running`, `done` or `failed`). |
-| `Heartbeat` | Optional `background` (`-d`) and `offline` (shutdown) flags, optional `check` and `ls` responses, optional nullable `inventory`, numeric `cpu` usage (0–100), integer `memory` used (bytes ≥ 0), `input_check` (below), `reports` array of zero to two reports. `unique_reports()` rejects duplicate leases. |
+| `Report` | String `lease`, `phase` (video/photo/audio/whisper/llm), phase-active `seconds`, prior `audio_seconds` for recognition, `photo_seconds` for completed photo jobs, numeric phase `progress` (0–100), `detail` (up to 4096 characters), optional `metrics` (below), `state` (`running`, `done` or `failed`). |
+| `Heartbeat` | Optional `background` (`-d`) and `offline` (shutdown) flags, optional `check`, `ls` and `mapping` responses, optional nullable `inventory`, numeric `cpu` usage (0–100), integer `memory` used (bytes ≥ 0), `input_check` (below), `reports` array of zero to two reports. `unique_reports()` rejects duplicate leases. |
+
+The optional `metrics` object contains strings of up to 64 characters from one FFmpeg progress block: `frame`, `fps`, `stream_0_0_q`, `bitrate`, `total_size`, `dup_frames`, `drop_frames` and `speed`. Omit unavailable fields. The manager keeps only the latest block per lease in memory.
 
 For a running photo job, `progress` is the percentage of images completed and `seconds` is active encoding time through the last completed image. On success the worker sends `photo_seconds`, one positive finite duration in seconds per input, in assignment order. If the list is missing or its length differs from the input count, publication can still succeed but the manager logs a warning and skips training for that lease.
 
@@ -51,9 +53,15 @@ Example decoded heartbeat after enrollment:
 
 ## Input checks
 
-Before sending an assignment, the manager replies with `job: null` and `input_check: {lease, paths}`. These are the translated input paths in assignment order, including a one-element list for local translation. Both hosts stream the files through SHA-256 off the heartbeat loop. The worker sends `input_check: null` while idle or hashing, then `{lease, sha256: [lowercase hex digests]}` or `{lease, error}` in that field. Omitting the field on a normal heartbeat indicates an outdated worker.
+Before sending an assignment, the manager replies with `job: null` and `input_check: {lease, paths}`. These are the translated input paths in assignment order, including a one-element list for local translation. Off the heartbeat loop, both hosts hash each input with SHA-256 from byte zero up to 3 MiB (3,145,728 bytes) or EOF, whichever comes first. The worker sends `input_check: null` while idle or hashing, then `{lease, sha256: [lowercase hex digests]}` or `{lease, error}` in that field. Omitting the field on a normal heartbeat indicates an outdated worker.
 
 Repeated requests for the same lease reuse the worker's result. The manager accepts results only from the assigned worker for the active lease. It releases the stored assignment only when every digest matches. An input error, missing checksum, mismatch or unsupported worker sends the task directly to Failed. When a reply stops requesting the check, the worker drops it.
+
+## Mapping checks
+
+Before saving new or changed shared-path rules, the manager sends one `mapping: {id, paths}` probe to the selected worker. Each path is an absolute worker filename ending in a unique `.svt-map-<32 hex digits>`. The manager keeps the corresponding manager paths locally. Regex rules match complete manager directory names with or without a trailing slash, never filenames. Each match expands its own replacement groups. Use a fixed manager directory before recursive patterns; discovery does not descend through directory symlinks. A rule with no matching folder fails.
+
+The worker exclusively creates each file, writes the probe ID as UTF-8 and closes it before reporting `mapping: {id}` or `mapping: {id, error}`. The manager matches the authenticated worker and probe ID, polls for each regular file, checks its exact contents and deletes it. Discovery, the worker response and verification share a three-second deadline. A failure leaves settings and setup pause unchanged. The worker cleans up leftover files after a failed write or a lost or timed-out probe. Unchanged, reordered or removed rules and display-only hidden prefixes require no challenge.
 
 ## Worker controls
 
@@ -69,8 +77,8 @@ While a model picker request is pending, the manager includes `ls: {id, path}` i
 
 1. Save utilization and optional inventory. A fresh inventory clears the recheck request. Rechecks run when idle and suppress new claims until inventory arrives.
 2. Match reports to this worker's running leases. Unknown leases go in `cancel`. Ignore reports already being finalized. Apply progress, fail or start asynchronous publication. A cancellation list suppresses assignment in that reply.
-3. Determine eligibility: `ffmpeg` enables video and image; `whisper` plus a configured ASR path enables recognition; local translation requires a configured model and the chosen backend in `plugins`. A worker can take translations pinned to its ID. Only the default worker can claim unpinned translations.
-4. Re-send an unreported outstanding lease rather than claiming a duplicate. Recover unacknowledged work on pause or a fresh worker inventory. Otherwise claim at most one new job subject to [slot rules](14_eta_scheduling.md).
+3. Determine eligibility: `ffmpeg` enables video and image; `whisper` plus a configured ASR path enables recognition; local translation requires a configured model and the chosen backend in `plugins`. An explicit stage pin restricts placement to that worker. Only the default worker can claim unpinned translations.
+4. Re-send an unreported outstanding lease rather than claiming a duplicate. Recover unacknowledged work on pause or a fresh worker inventory. Otherwise claim at most one new job subject to [slot rules](14_eta_scheduling.md). `keep_llm` keeps a local model available between consecutive translations, including input checks. False or absent ends the batch after active inference returns.
 
 ## Pairing and renewal
 
@@ -101,8 +109,8 @@ On renewal, a new serial is pending until presented. The previous serial can sti
 | `credentials(device, contact, expires, serial=None)` | Issues a client key pair. One SQL statement creates the authentication row on enrollment or records the presented and pending serials on renewal. Renewal clears confirmation flags and keeps the last presence report. |
 | `enroll(request, context)` | Validates and consumes the invitation, inserts the paused device and issues its credentials within one database transaction. |
 | `authenticate(context, refresh=False)` | Checks peer identity, serial, expiry, confirmation and reconnect state. Advances serial/timing or issues credentials on refresh. |
-| `refresh(request, context)` | Invokes authentication in rotation mode. |
-| `probe(device, kind, **params)` | Requests a tool check or directory listing over heartbeats. |
+| `refresh(_request, context)` | Ignores the empty envelope and authenticates the client certificate in rotation mode. |
+| `probe(device, kind, **params)` | Requests a tool check, directory listing or mapping challenge over heartbeats. |
 | `stop_worker(device)` | Waits for shutdown acknowledgment from the current background worker. |
 | `heartbeat(request, context)` | Validates telemetry, authenticates, delegates to `Queue.heartbeat`, merges timing into its reply. |
 | `start()`, `stop()` | Start issues a server certificate and binds both secure listeners with their respective handlers. Stop gives each server two seconds of grace. |

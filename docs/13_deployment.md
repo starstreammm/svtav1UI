@@ -30,6 +30,10 @@ For [local testing and debugging only](../README.md#local-manager-for-testing-an
 
 The WebUI and API use HTTP only and have no login. Keep port 38889 on loopback and use an authenticated HTTPS reverse proxy for remote administration. Limit the two [fleet ports](12_fleet_ca.md) to your worker network.
 
+## AIO CPU scheduling
+
+In AIO, [Supervisor](../docker/aio.ini) starts the local worker with `nice -n 19`. FFmpeg inherits this lower CPU priority. The manager and nginx keep their normal priority, so Linux favors them during CPU contention. This leaves idle CPU time available for transcoding and requires no extra container privileges.
+
 ## Container shutdown
 
 In the manager and AIO images, `tini` runs as PID 1 and forwards Docker's `SIGTERM` to foreground [supervisord](../docker/supervisord.conf). In AIO, Supervisor first sends `SIGINT` to the [local worker and its subprocesses](../docker/aio.ini). It then sends `SIGTERM` to the [Python manager](../docker/manager.ini) and `SIGQUIT` to the nginx master so both can shut down together.
@@ -52,8 +56,7 @@ docker compose -f docker/compose/aio.yml up -d
 Use matching manager and worker releases. The [SQLite initializer](06_manager_queue.md#state-and-storage) creates the entire schema and seeds the UID sequence in one transaction **only on an empty database**. It does not patch or repair existing schemas.
 
 - **Existing v7 installation:** keep the database, fleet CA and worker identities. Devices appear offline until they reconnect.
-- **Upgrading v6:** stop and back up the manager. Keep the same volume, CA and worker identities. Allow room for both databases. On first initialization the manager reads the v6 file read-only and copies all state into v7 in the schema transaction. A copy error aborts startup. Once v7 is populated, the manager never reads v6 again. Do not switch back to the old queue after processing resumes: the two files do not stay in sync.
-- **Older schema:** before upgrading, finish outstanding work and record settings, path rules and model locations. Start with a new manager volume; no history, settings or credentials are imported. Pair workers again and restore their settings. For AIO, use a new identity volume for automatic pairing. Keep the old volumes as backups.
+- **v6 or earlier:** the manager refuses to initialize an empty v7 database alongside v6. Before upgrading, finish outstanding work and record settings, path rules and model locations. Start with a new manager volume; no history, settings or credentials are imported. Pair workers again and restore their settings. For AIO, use a new identity volume for automatic pairing. Keep the old volumes as backups.
 
 ## Native release archives
 
@@ -65,10 +68,10 @@ There is no manager archive. The WebUI archive contains only the static client. 
 | --- | --- | --- |
 | `webui` | No platform suffix | `build/client/` when assembling a manager image. The archive contains no API server. |
 | `worker` | `linux-amd64`, `linux-arm64`, `macos-arm64`, `windows-amd64` | A private writable directory. Install the [media tools](../README.md#worker-cli) separately. |
-| `inference-llama` | Same four platforms as the worker | The trusted working directory from which you launch the worker. |
-| `inference-mlx` | `macos-arm64` only | The same working directory. Keep `libsvt_mlx.dylib` and `mlx.metallib` together. |
+| `inference-llama` | Same four platforms as the worker | Beside the worker executable. |
+| `inference-mlx` | `macos-arm64` only | Beside the worker executable. Install the Metal shader before starting the worker. |
 
-The MLX archive and the GitHub release both include [download-mlx-metallib.sh](../inference/download-mlx-metallib.sh). Run `sh download-mlx-metallib.sh` from the worker's working directory to install the matching precompiled shader for your Mac in place of the bundled one.
+The MLX archive contains only `libsvt_mlx.dylib` and [download-mlx-metallib.sh](../inference/download-mlx-metallib.sh). Run `sh download-mlx-metallib.sh` in the directory containing the worker executable on the target Mac to install the matching `mlx.metallib` and `MLX-LICENSE`.
 
 ## Build images locally
 
@@ -106,7 +109,13 @@ The templates reference published images. To use the local builds, change the co
 
 ## Publishing tags
 
+Before tagging, replace [RELEASE_NOTES.md](RELEASE_NOTES.md) with a brief summary of changes since the previous release tag, including any upgrade steps. Commit the notes with the release. The workflow uses the file from the tagged commit as the GitHub release description instead of generating notes from pull requests.
+
+The `macos-arm64` job requires a registered runner with the `self-hosted`, `macOS` and `ARM64` labels. Start it on an Apple silicon Mac with the [inference build prerequisites](../README.md#inference-plugins) before pushing release tags. Only push trusted revisions: the workflow runs their build scripts directly on the Mac. Linux and Windows jobs still use GitHub-hosted runners.
+
 A Git tag push starts the workflow. The web job packages the SPA. Native runners build the workers and inference libraries. A separate [FFmpeg job](15_ffmpeg.md) compiles both media tools on each Linux architecture for Docker only. The publish job builds all three multi-platform images for `linux/amd64` and `linux/arm64`, creates the GitHub release, then copies the images to both `docker.io/starstreammm/svtav1ui` and `ghcr.io/starstreammm/svtav1ui`.
+
+Build jobs use temporary Actions artifacts to transfer files between runners. The publish job extracts the Linux workers from the release archives for the images. After successful publication, a cleanup job removes the temporary artifacts from that run, leaving the archives on the GitHub release. Failed runs retain their inputs for retries.
 
 | Git tag example | Versioned tags published on both registries | Moving tags updated |
 | --- | --- | --- |

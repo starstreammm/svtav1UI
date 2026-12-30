@@ -5,7 +5,7 @@ import shutil
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from time import time
+from time import monotonic, time
 from typing import Literal
 from uuid import uuid4
 
@@ -28,7 +28,14 @@ from .models import (
     VideoTaskInfo,
     VirtualDeviceSettings,
 )
-from .path import absolute_directory, manager_listing, path_router, sorted_listing
+from .path import (
+    absolute_directory,
+    manager_listing,
+    mapping_challenges,
+    path_router,
+    sorted_listing,
+    verify_challenge,
+)
 from .probe import multivideo_args, probe_batch, probe_task
 from .queue import SETUP_PENDING, Queue, input_paths, outputs, sources
 from .scheduler import placements, remaining, stage, stage_estimate
@@ -108,6 +115,17 @@ async def health():
     return {
         "status": "ok",
         "active": sorted(active),
+        "media_workers": [
+            dict(
+                id=d["id"],
+                name=pool[d["id"]]["name"],
+                online=d["online"],
+                paused=d["paused"],
+                kinds=sorted(pool[d["id"]]["kinds"] - {"llm"}),
+            )
+            for d in devices
+            if pool[d["id"]]["kinds"] - {"llm"}
+        ],
         "llm_workers": workers,
         "llm_default": queue.translator.default_worker_id,
         "functions": dict(
@@ -247,15 +265,54 @@ async def rename_device(device: str, name: str = Body(embed=True)):
             raise HTTPException(404, "Unknown device")
 
 
+async def check_mappings(device: str, challenges: dict[Path, str]):
+    report = await fleet.probe(device, "mapping", paths=list(challenges.values()))
+    if report.error is not None:
+        raise HTTPException(502, f"Worker could not create a mapping challenge: {report.error}")
+    token = report.id.encode()
+    while challenges:
+        for path in list(challenges):
+            if await asyncio.to_thread(verify_challenge, path, token):
+                del challenges[path]
+        if challenges:
+            await asyncio.sleep(0.1)
+
+
 @api.put("/devices/{device}")
 async def configure(device: str, config: DeviceSettings):
+    row = queue.db.execute("SELECT config FROM devices WHERE id=?", (device,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Unknown device")
+    saved = DeviceSettings.model_validate_json(row["config"])
+    changed = [rule for rule in config.rules if rule not in saved.rules]
+    if changed:
+        online_worker(device)
+        pending = {}
+        deadline = monotonic() + 3
+        try:
+            pending = await asyncio.wait_for(
+                asyncio.to_thread(mapping_challenges, changed, deadline), timeout=3
+            )
+            await asyncio.wait_for(
+                check_mappings(device, pending), timeout=deadline - monotonic()
+            )
+        except (asyncio.TimeoutError, TimeoutError) as error:
+            folder = next(iter(pending)).parent if pending else changed[0].find
+            raise HTTPException(
+                504,
+                f"Could not verify {folder} within 3 seconds. Check both paths and the shared mount.",
+            ) from error
+        except OSError as error:
+            raise HTTPException(
+                400, f"Manager could not check or remove the challenge: {error}"
+            ) from error
     with queue.db:
         if not queue.db.execute(
             """UPDATE devices SET config=?, paused=CASE WHEN paused=? THEN 0 ELSE paused END
-               WHERE id=?""",
-            (config.model_dump_json(), SETUP_PENDING, device),
+               WHERE id=? AND config=?""",
+            (config.model_dump_json(), SETUP_PENDING, device, row["config"]),
         ).rowcount:
-            raise HTTPException(404, "Unknown device")
+            raise HTTPException(409, "Device settings changed during verification. Reopen settings.")
     queue.refresh()
 
 
@@ -420,15 +477,21 @@ async def revoke(device: str):
     if any(r["device"] == device for r in queue.rows("running")):
         raise HTTPException(409, "Cancel or finish this device’s tasks before deleting it.")
     if queue.db.execute(
-        """SELECT 1 FROM waiting_llm WHERE json_extract(payload,'$.worker_id')=?""",
+        """SELECT 1 FROM (
+               SELECT payload FROM waiting UNION ALL SELECT payload FROM jobs WHERE state='running'
+           ) WHERE ? IN (json_extract(payload,'$.worker_id'),
+                         json_extract(payload,'$.transcode_worker_id'),
+                         json_extract(payload,'$.whisper_worker_id'),
+                         json_extract(payload,'$.llm_worker_id'))""",
         (device,),
     ).fetchone():
-        raise HTTPException(409, "Reassign or remove this device’s waiting translations first.")
+        raise HTTPException(409, "Reassign or finish tasks pinned to this device first.")
     with queue.db:
         queue.db.execute("DELETE FROM devices WHERE id=?", (device,))
         queue.db.execute("DELETE FROM virtual_devices WHERE id=?", (device,))
         queue.db.execute("DELETE FROM settings WHERE name=?", (f"path:model:{device}",))
     queue.recheck.discard(device)
+    queue.llm_batches.discard(device)
     queue.detached.discard(device)
     queue.refresh()
 
@@ -446,11 +509,22 @@ async def dashboard():
     for row in queue.rows("running"):
         task = json.loads(row["payload"])
         paths = sources(task)
+        media_seconds = None
+        if row["kind"] in ("video", "whisper"):
+            media_seconds = (
+                sum(item["duration"] for item in task["input"])
+                - task["args"]["trim_start"]
+                - task["args"]["trim_end"]
+            )
         running.append(
             dict(
+                **execution(row),
                 uid=row["uid"],
-                device=row["device"],
+                type=row["type"],
                 kind=row["kind"],
+                error=json.loads(row["errors"]),
+                media_seconds=media_seconds,
+                metrics=queue.metrics.get(row["lease"], {}),
                 progress=row["progress"],
                 detail=row["detail"],
                 elapsed=int((row["paused_at"] or time()) - row["started"]),
@@ -461,7 +535,6 @@ async def dashboard():
                 photo_folder=display_photo_folder(paths) if row["kind"] == "photo" else None,
                 outputs=list(map(str, outputs(row["kind"], task))),
                 args=task["args"],
-                retry=row["retry"],
             )
         )
     return dict(
@@ -472,11 +545,23 @@ async def dashboard():
     )
 
 
-@api.post("/task/running/cancel")
-async def cancel(uid: int):
+def running_row(uid: int):
     row = queue.db.execute("SELECT * FROM jobs WHERE uid=? AND state='running'", (uid,)).fetchone()
     if not row:
         raise HTTPException(404, "Task is no longer running")
+    return row
+
+
+@api.get("/task/running")
+async def running_details(uid: int):
+    task = json.loads(running_row(uid)["payload"])
+    task.pop("_delete_inputs", None)
+    return task
+
+
+@api.post("/task/running/cancel")
+async def cancel(uid: int):
+    row = running_row(uid)
     task = queue.background.get(row["lease"])
     queue.fail(row, "Cancelled", retry=False)
     if task:
@@ -503,6 +588,17 @@ async def multi(infos: list[VideoInfo]):
 async def submit(
     task: VideoTaskInfo | ImageTaskInfo, priority: bool = False, update: int | None = None
 ):
+    pool = queue.pool()
+    for kind, field, label in (
+        ("photo" if task.type == "photo" else "video", "transcode_worker_id", "transcode"),
+        ("whisper", "whisper_worker_id", "Whisper"),
+        ("llm", "llm_worker_id", "LLM"),
+    ):
+        pin = getattr(task, field, None)
+        if pin is not None and (
+            kind not in task.type or pin not in pool or kind not in pool[pin]["kinds"]
+        ):
+            raise ValueError(f"Choose a configured {label} worker for an enabled stage")
     if not task.input or not all(f.path.is_file() for f in task.input):
         raise ValueError("Missing input files")
     for item in task.input:
@@ -574,6 +670,7 @@ def display_paths(task, *, completed=False):
 
 def view(row):
     task = json.loads(row["payload"])
+    task.pop("_delete_inputs", None)
     return dict(
         task,
         uid=row["uid"],
@@ -592,7 +689,7 @@ def waiting_views(llm):
     pool = queue.pool()
     forecast = {}
     for row, device, plan, _, finish in placements(
-        pool, rows, queue.rows("running"), queue.rows("failed")
+        pool, rows, queue.rows("running"), queue.rows("failed"), queue.llm_batches
     ):
         forecast[row["uid"]] = dict(
             device=device,

@@ -1,17 +1,24 @@
-import { Box, Paper, Typography, Button, Tooltip } from "@mui/material";
+import { Box, Paper, Typography, Button, Switch, Tooltip } from "@mui/material";
 import ReplayRoundedIcon from "@mui/icons-material/ReplayRounded";
+
+export function SettingsStatus({ name, isError }: { name: string; isError: boolean }) {
+    return <Typography>{isError ? `${name} settings unavailable.` : "Loading settings…"}</Typography>;
+}
+
+interface SettingLabel {
+    title: string;
+    desc?: string;
+    layout?: "row" | "stacked" | "compact";
+}
 
 export function SettingItemFrame({
     title,
     desc = "",
-    stacked = false,
+    layout = "row",
     children,
-}: {
-    title: string;
-    desc?: string;
-    stacked?: boolean;
-    children: React.ReactNode;
-}) {
+}: SettingLabel & { children: React.ReactNode }) {
+    const stacked = layout === "stacked";
+    const compact = layout === "compact";
     return (
         <Box
             sx={{
@@ -20,9 +27,9 @@ export function SettingItemFrame({
                 flexDirection: stacked ? "column" : "row",
                 justifyContent: stacked ? "flex-start" : "space-between",
                 alignItems: stacked ? "stretch" : "center",
-                flexWrap: stacked ? "nowrap" : "wrap",
-                gap: stacked ? 1 : 1.5,
-                pt: 3,
+                flexWrap: layout === "row" ? "wrap" : "nowrap",
+                gap: compact ? 3 : stacked ? 1 : 1.5,
+                pt: compact ? 0 : 3,
             }}
         >
             <Tooltip title={desc}>
@@ -30,6 +37,30 @@ export function SettingItemFrame({
             </Tooltip>
             {children}
         </Box>
+    );
+}
+
+export function SettingSwitch({
+    title,
+    desc,
+    layout,
+    checked,
+    disabled,
+    onChange,
+}: SettingLabel & {
+    checked: boolean;
+    disabled?: boolean;
+    onChange: (checked: boolean) => void;
+}) {
+    return (
+        <SettingItemFrame title={title} desc={desc} layout={layout}>
+            <Switch
+                checked={checked}
+                disabled={disabled}
+                onChange={(_, value) => onChange(value)}
+                slotProps={{ input: { "aria-label": title } }}
+            />
+        </SettingItemFrame>
     );
 }
 

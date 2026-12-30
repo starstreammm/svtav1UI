@@ -140,6 +140,9 @@ class VideoTranscodeArgs(BaseModel):
 
 class VideoTaskInfo(BaseModel):
     type: Literal["video", "whisper", "whisper_llm", "whisper_video", "whisper_video_llm"]
+    transcode_worker_id: str | None = None
+    whisper_worker_id: str | None = None
+    llm_worker_id: str | None = None
     input: list[VideoInfo]
     output: Path
     args: VideoTranscodeArgs
@@ -187,6 +190,7 @@ class ImageTranscodeArgs(BaseModel):
 
 class ImageTaskInfo(BaseModel):
     type: Literal["photo"]
+    transcode_worker_id: str | None = None
     input: list[ImageInfoForTask]
     output: Path
     args: ImageTranscodeArgs
@@ -293,10 +297,13 @@ class ToolPresence(BaseModel):
     llm: list[str]
 
 
-class ToolCheck(BaseModel):
+class ProbeResult(BaseModel):
     id: str
-    presence: ToolPresence | None = None
     error: str | None = None
+
+
+class ToolCheck(ProbeResult):
+    presence: ToolPresence | None = None
 
 
 class Inventory(BaseModel):
@@ -331,6 +338,19 @@ class Report(BaseModel):
     )
     progress: float = Field(ge=0, le=100)
     detail: str = Field(max_length=4096)
+    metrics: dict[
+        Literal[
+            "frame",
+            "fps",
+            "stream_0_0_q",
+            "bitrate",
+            "total_size",
+            "dup_frames",
+            "drop_frames",
+            "speed",
+        ],
+        Annotated[str, Field(max_length=64)],
+    ] = Field(default_factory=dict)
     state: Literal["running", "done", "failed"]
 
 
@@ -347,6 +367,7 @@ class InputCheck(BaseModel):
 
 class Heartbeat(BaseModel):
     input_check: InputCheck | None = None
+    mapping: ProbeResult | None = None
     ls: ModelListing | None = None
     check: ToolCheck | None = None
     background: bool = False

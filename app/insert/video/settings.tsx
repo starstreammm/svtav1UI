@@ -9,16 +9,12 @@ import type { TranscodeSettings } from "~/models/settings";
 import type { VideoTranscodeArgs } from "~/models/task";
 import type { VideoInsertConfig } from "../models";
 
-import { SettingItemFrame } from "~/routes/settings/components/frame";
-import {
-    BitrateSetting,
-    OutputPolicy,
-    RetrySetting,
-    VideoSettings,
-} from "~/routes/settings/components/transcode";
-import { useFunctionHealth } from "~/hooks/health";
+import WorkerSelector from "~/components/worker_selector";
+import { SettingItemFrame, SettingSwitch } from "~/components/settings/frame";
+import { BitrateSetting, OutputPolicy, RetrySetting, VideoSettings } from "~/components/settings/transcode";
+import { type LLMWorker, useFunctionHealth, useHealthQuery } from "~/hooks/health";
 import { NobarOverflow } from "~/components/frame";
-import { RotateSelector, OrgLangSelector, DestLangSelector } from "~/components/select";
+import { RotateSelector, LanguageSelector } from "~/components/select";
 import { IslandHeader } from "../editor_layout";
 
 export default function SettingsPanel({
@@ -28,7 +24,11 @@ export default function SettingsPanel({
     updateArgs,
     config,
     setConfig,
+    llmWorker,
+    hasSubtitles,
 }: {
+    llmWorker?: LLMWorker;
+    hasSubtitles: boolean;
     settings: TranscodeSettings;
     setSettings: (settings: TranscodeSettings) => void;
     onReset: () => void;
@@ -38,6 +38,8 @@ export default function SettingsPanel({
 }) {
     const [extend, setExtend] = useState(false);
     const health = useFunctionHealth();
+    const { data } = useHealthQuery(false);
+    const generating = config.subtitle !== undefined || hasSubtitles;
     const subtitleLock = health.whisper;
 
     return (
@@ -48,12 +50,20 @@ export default function SettingsPanel({
                 </Button>
             </IslandHeader>
             <NobarOverflow>
-                <SettingItemFrame title="Priority" desc="Place the task at the front of the queue.">
-                    <Switch
-                        checked={config.priority}
-                        onChange={(e) => setConfig({ ...config, priority: e.target.checked })}
+                {!config.only_subtitle && (
+                    <WorkerSelector
+                        kind="video"
+                        workers={data?.media_workers}
+                        value={config.transcode_worker_id}
+                        onChange={(id) => setConfig({ ...config, transcode_worker_id: id })}
                     />
-                </SettingItemFrame>
+                )}
+                <SettingSwitch
+                    title="Priority"
+                    desc="Place the task at the front of the queue."
+                    checked={config.priority}
+                    onChange={(priority) => setConfig({ ...config, priority })}
+                />
                 <OutputPolicy
                     settings={settings}
                     onChange={setSettings}
@@ -90,10 +100,8 @@ export default function SettingsPanel({
                             Generate Subtitles
                         </Typography>
                         <Switch
-                            disabled={
-                                config.subtitle === undefined ? subtitleLock !== null : health.video !== null
-                            }
-                            checked={config.subtitle !== undefined}
+                            disabled={generating ? health.video !== null : subtitleLock !== null}
+                            checked={generating}
                             onChange={(e) => {
                                 if (!e.target.checked)
                                     updateArgs((args) => ({
@@ -114,18 +122,14 @@ export default function SettingsPanel({
                         />
                     </Box>
                 </Tooltip>
-                <Collapse
-                    in={config.subtitle !== undefined}
-                    timeout="auto"
-                    unmountOnExit
-                    sx={{ flexShrink: 0 }}
-                >
+                <Collapse in={generating} timeout="auto" unmountOnExit sx={{ flexShrink: 0 }}>
                     <Box sx={{ display: "flex", flexDirection: "column", width: "100%" }}>
                         <SettingItemFrame
-                            title="Original Language"
+                            title="Original Subtitles"
                             desc="Language of the original audio track."
                         >
-                            <OrgLangSelector
+                            <LanguageSelector
+                                kind="source"
                                 clearOnly={subtitleLock !== null}
                                 value={config.subtitle}
                                 onChange={(value) => {
@@ -148,11 +152,18 @@ export default function SettingsPanel({
                                 }}
                             />
                         </SettingItemFrame>
+                        <WorkerSelector
+                            kind="whisper"
+                            workers={data?.media_workers}
+                            value={config.whisper_worker_id}
+                            onChange={(id) => setConfig({ ...config, whisper_worker_id: id })}
+                        />
                         <SettingItemFrame
                             title="Translate Subtitles"
                             desc="Translate the generated subtitles to another language."
                         >
-                            <DestLangSelector
+                            <LanguageSelector
+                                kind="destination"
                                 clearOnly={health.auto_translator !== null}
                                 org={config.subtitle}
                                 value={config.tran}
@@ -164,42 +175,40 @@ export default function SettingsPanel({
                                 }}
                             />
                         </SettingItemFrame>
-                        <SettingItemFrame
+                        <WorkerSelector
+                            kind="llm"
+                            title="LLM worker"
+                            workers={data?.llm_workers ?? []}
+                            worker={llmWorker}
+                            onChange={(id) => setConfig({ ...config, llm_worker_id: id })}
+                        />
+                        <SettingSwitch
                             title="Generate Subtitles Only"
                             desc="Only generate subtitles without transcoding the video."
-                        >
-                            <Switch
-                                checked={config.only_subtitle}
-                                disabled={
-                                    config.only_subtitle ? health.video !== null : subtitleLock !== null
-                                }
-                                onChange={(e) =>
-                                    setConfig({
-                                        ...config,
-                                        only_subtitle: e.target.checked,
-                                        allow_av1: config.allow_av1 || e.target.checked,
-                                    })
-                                }
-                            />
-                        </SettingItemFrame>
-                        <SettingItemFrame
+                            checked={config.only_subtitle}
+                            disabled={config.only_subtitle ? health.video !== null : subtitleLock !== null}
+                            onChange={(checked) =>
+                                setConfig({
+                                    ...config,
+                                    only_subtitle: checked,
+                                    allow_av1: config.allow_av1 || checked,
+                                })
+                            }
+                        />
+                        <SettingSwitch
                             title="Prioritize translation"
                             desc="Move translation to the front of its queue once Whisper publishes the subtitles."
-                        >
-                            <Switch
-                                checked={config.tran_inmediate}
-                                disabled={subtitleLock !== null}
-                                onChange={(e) => {
-                                    const checked = e.target.checked;
-                                    updateArgs((args) =>
-                                        args.tran_inmediate === config.tran_inmediate
-                                            ? { ...args, tran_inmediate: checked }
-                                            : args,
-                                    );
-                                    setConfig({ ...config, tran_inmediate: checked });
-                                }}
-                            />
-                        </SettingItemFrame>
+                            checked={config.tran_inmediate}
+                            disabled={subtitleLock !== null}
+                            onChange={(checked) => {
+                                updateArgs((args) =>
+                                    args.tran_inmediate === config.tran_inmediate
+                                        ? { ...args, tran_inmediate: checked }
+                                        : args,
+                                );
+                                setConfig({ ...config, tran_inmediate: checked });
+                            }}
+                        />
                     </Box>
                 </Collapse>
                 <ButtonBase

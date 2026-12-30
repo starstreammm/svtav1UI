@@ -20,6 +20,7 @@ import {
     Typography,
 } from "@mui/material";
 import DeviceInfoDialog, { Abilities } from "~/components/device_info_dialog";
+import DeviceSettingsFiles from "~/components/device_settings_files";
 import IconMenu from "~/components/icon_menu";
 import { PathField } from "~/components/path_dialog";
 import WorkerAvailability from "~/components/worker_availability";
@@ -34,18 +35,18 @@ import Cloud from "@mui/icons-material/CloudOutlined";
 import PrefixRules from "~/components/prefix_rules";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { HTTPError } from "ky";
 import ActionDialog from "~/components/action_dialog";
 import VirtualDeviceDialog from "~/components/virtual_device_dialog";
 import { islandGap } from "~/theme";
-import { SettingTitleFrame } from "~/routes/settings/components/frame";
+import { SettingTitleFrame } from "~/components/settings/frame";
+import { Load, PauseButton } from "~/components/fleet";
 import { api } from "~/hooks/api";
 import {
     type Device,
     type FleetDevice,
     deviceName,
     gib,
-    Load,
-    PauseButton,
     useFleet,
     useFleetAction,
 } from "~/hooks/fleet";
@@ -154,6 +155,7 @@ function Editor({ device, onClose }: { device: Device; onClose: () => void }) {
     const rename = useFleetAction();
     const action = useFleetAction();
     const { mutate: checkTools, isPending: checking } = useFleetAction();
+    const errorData = action.error instanceof HTTPError ? action.error.data : null;
     const checkPath = `devices/${device.id}/check`;
     const setupCheckStarted = useRef(false);
     useEffect(() => {
@@ -214,7 +216,7 @@ function Editor({ device, onClose }: { device: Device; onClose: () => void }) {
                     </ButtonBase>
                 )}
             </DialogTitle>
-            <DialogContent dividers>
+            <DialogContent dividers inert={action.isPending}>
                 <Stack sx={{ gap: 2.5 }}>
                     {device.paused && (
                         <Alert severity="info">
@@ -331,9 +333,12 @@ function Editor({ device, onClose }: { device: Device; onClose: () => void }) {
                     <Divider />
                     <Typography variant="h6">Prefix replacement</Typography>
                     <Typography color="text.secondary" variant="body2">
-                        Prefix rules apply only to shared media. Model paths are local to this worker.
+                        Type a shared media path or choose a folder. For new or changed rules, the worker
+                        writes a temporary file in each matching folder. The manager must verify and remove
+                        every file within 3 seconds. Model paths stay local to the worker.
                     </Typography>
                     <PrefixRules
+                        device={device}
                         mode={config.mode}
                         rules={config.rules}
                         empty={{ mode: "normal", find: "", replace: "" }}
@@ -341,20 +346,35 @@ function Editor({ device, onClose }: { device: Device; onClose: () => void }) {
                         onRules={(rules) => change({ rules })}
                     />
                     {action.isError && (
-                        <Alert severity="error">
-                            Could not save. Check regular expressions and replacement groups.
+                        <Alert severity="error" sx={{ overflowWrap: "anywhere" }}>
+                            Could not save.{" "}
+                            {errorData &&
+                            typeof errorData === "object" &&
+                            "detail" in errorData &&
+                            typeof errorData.detail === "string"
+                                ? errorData.detail
+                                : "Check the paths, regular expressions and replacement groups."}
                         </Alert>
                     )}
                 </Stack>
             </DialogContent>
-            <DialogActions>
+            <DialogActions sx={{ flexWrap: "wrap", rowGap: 1 }}>
+                <DeviceSettingsFiles
+                    config={config}
+                    disabled={action.isPending || rename.isPending}
+                    onImport={(draft) => {
+                        action.reset();
+                        setConfig(draft);
+                    }}
+                />
                 <Button variant="outlined" color="error" disabled={action.isPending} onClick={onClose}>
                     Cancel
                 </Button>
                 <Button
                     variant="contained"
                     color="primary"
-                    disabled={action.isPending || config.rules.some((r) => !r.find)}
+                    loading={action.isPending}
+                    disabled={config.rules.some((r) => !r.find)}
                     onClick={() =>
                         action.mutate(
                             { path: "devices/" + device.id, method: "put", json: config },

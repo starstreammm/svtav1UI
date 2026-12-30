@@ -27,6 +27,7 @@ export interface ImageTranscodeArgs {
 
 export interface ImageTaskInfo {
     type: "photo";
+    transcode_worker_id?: string | null;
     input: ImageInfo[];
     output: string;
     args: ImageTranscodeArgs;
@@ -69,6 +70,9 @@ export interface VideoTranscodeArgs {
 }
 
 export interface VideoTaskInfo {
+    transcode_worker_id?: string | null;
+    whisper_worker_id?: string | null;
+    llm_worker_id?: string | null;
     type: "video" | "whisper" | "whisper_llm" | "whisper_video" | "whisper_video_llm";
     input: VideoInfo[];
     output: string;
@@ -97,3 +101,5 @@ export interface LLMTaskInfo {
     output: string; // Path
     args: LLMTranslateArgs;
 }
+
+export type TaskInfo = VideoTaskInfo | ImageTaskInfo | (LLMTaskInfo & { type: "llm" });

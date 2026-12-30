@@ -18,6 +18,8 @@ import Close from "@mui/icons-material/CloseRounded";
 import Completed from "@mui/icons-material/CheckCircleRounded";
 import Failed from "@mui/icons-material/ErrorOutlineRounded";
 import Waiting from "@mui/icons-material/ScheduleRounded";
+import Running from "@mui/icons-material/PlayCircleOutlineRounded";
+import Paused from "@mui/icons-material/PauseCircleOutlineRounded";
 import Delete from "@mui/icons-material/DeleteOutlineRounded";
 import Check from "@mui/icons-material/CheckRounded";
 import Filter from "@mui/icons-material/FilterListRounded";
@@ -29,11 +31,12 @@ import { PhotoSummary, TaskFields, type TaskField } from "./task_info";
 import Dialog from "./action_dialog";
 import { NoContent } from "./no_content";
 import { Language } from "~/models/const";
-import { eta } from "~/models/duration";
+import { duration, eta } from "~/models/duration";
+import type { ApiRunning } from "~/models/running";
 import type { ApiWaiting, LLMWaiting } from "~/models/waiting";
 import type { ApiCompleted } from "~/models/completed";
 import type { ApiFailed } from "~/models/failed";
-import { SettingTitleFrame } from "~/routes/settings/components/frame";
+import { SettingTitleFrame } from "~/components/settings/frame";
 import { islandGap } from "~/theme";
 import "./task_list.css";
 import "./task_dialog.css";
@@ -43,7 +46,7 @@ const kinds = ["video", "photo", "whisper", "llm"] as const;
 type Kind = (typeof kinds)[number];
 const labels = { video: "Video", photo: "Photo", whisper: "Subtitle", llm: "Translate" };
 
-function taskTypes(task: Task) {
+function taskTypes(task: Task | ApiRunning) {
     return kinds.filter(
         (kind) =>
             task.type.includes(kind) ||
@@ -315,27 +318,48 @@ export function TaskDialog({
     onClose,
     children,
 }: {
-    task: Task;
+    task: Task | ApiRunning;
     position?: number;
     onClose: () => void;
     children: ReactNode;
 }) {
     const waiting = "estimated_finish" in task;
     const completed = "finished_time" in task;
-    const finish = waiting ? task.estimated_finish : completed ? task.finished_time : task.time;
+    const running = "phase" in task;
     const facts: TaskField[] = [
         [waiting ? "Planned worker" : "Worker", task.worker_name ?? "Unassigned"],
         [
             waiting ? "Stage estimate" : "Estimate at dispatch",
             eta((waiting ? task.planned_eta : task.dispatch_eta) ?? 0),
         ],
-        [
+    ];
+    if (running) {
+        facts.push(["Elapsed", duration(task.elapsed)], ["Remaining", eta(task.eta)]);
+    } else {
+        const finish = waiting ? task.estimated_finish : completed ? task.finished_time : task.time;
+        facts.push([
             waiting ? "Estimated finish" : completed ? "Finished" : "Failed",
             finish ? new Date(finish).toLocaleString() : "—",
-        ],
-    ];
+        ]);
+    }
     if (completed) facts.push(["Time spent", task.total_consumed]);
     facts.push(["Retries", task.retry]);
+    const status = waiting
+        ? "Waiting"
+        : completed
+          ? "Completed"
+          : !running
+            ? "Failed"
+            : task.suspended
+              ? "Paused"
+              : "Running";
+    const statusIcons = {
+        Waiting: <Waiting />,
+        Completed: <Completed color="success" />,
+        Failed: <Failed color="error" />,
+        Paused: <Paused />,
+        Running: <Running />,
+    };
 
     return (
         <Dialog
@@ -370,16 +394,8 @@ export function TaskDialog({
                 <Chip
                     variant="outlined"
                     size="small"
-                    icon={
-                        waiting ? (
-                            <Waiting />
-                        ) : completed ? (
-                            <Completed color="success" />
-                        ) : (
-                            <Failed color="error" />
-                        )
-                    }
-                    label={waiting ? "Waiting" : completed ? "Completed" : "Failed"}
+                    icon={statusIcons[status]}
+                    label={status}
                     sx={{ bgcolor: "background.paper", fontWeight: 600, borderColor: "divider" }}
                 />
                 <IconButton aria-label="Close task details" onClick={onClose}>

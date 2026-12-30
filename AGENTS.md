@@ -9,6 +9,14 @@ Inspect the working tree, including untracked source files. Preserve unrelated c
 - Use four spaces per indentation level, never tabs. Format only changed code with Prettier, Ruff or rustfmt as appropriate. Keep lockfiles in sync without unrelated upgrades.
 - Unless the user explicitly overrides this policy, **do not create or edit test files or run tests**, including smoke checks, API requests or indirect test scripts. Review the diff and describe anything unverified. Report “Tests not run (per instruction).” List updated files and only real manual CLI test commands; say when none are defined.
 
+## Tagging and pushing releases
+
+When the user says “tag <version> and push” or makes an equivalent request, automatically:
+
+1. Identify the previous release tag on the target branch, including prereleases. Review the commits and diff from that tag through the changes intended for this release.
+2. Replace [RELEASE_NOTES.md](docs/RELEASE_NOTES.md) with a `## Changes since <previous-tag>` heading and brief, user-facing bullets covering only this release. Highlight breaking changes and required upgrade steps. Do not append earlier notes, copy the commit log or list build artifacts. GitHub already lists the release assets.
+3. Commit the notes before creating the requested tag so the [publish workflow](.github/workflows/publish.yml) reads them from the tagged commit. Use the local `bash release.sh` helper to push and wait for publication on the release Mac. It pushes all pending tags, so check that only intended tags will be published.
+
 ## Where changes belong
 
 - [WebUI](app/): React Router SPA, MUI and TanStack Query. Start with [routes](app/routes.ts), [editors](app/insert/) and [models](app/models/). Use the [shared API client](app/hooks/api.tsx) with manager-relative paths such as `task/waiting`; nginx and Vite preserve the `/web` prefix. Settings writes replace whole objects. Never submit partial screen defaults.

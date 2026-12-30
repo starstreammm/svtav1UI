@@ -68,15 +68,25 @@ export function ColumnWidth({
     );
 }
 
-export function GridContainer({ children }: { children: React.ReactNode }) {
+export function TaskGrid({
+    input,
+    output,
+    encoding,
+}: {
+    input: React.ReactNode;
+    output: React.ReactNode;
+    encoding?: React.ReactNode;
+}) {
     return (
         <Grid container spacing={{ xs: 1.5, sm: 2 }} sx={{ alignItems: "start" }}>
-            {children}
+            <GridColumn title="Input">{input}</GridColumn>
+            <GridColumn title="Output">{output}</GridColumn>
+            {encoding && <GridColumn title="Encoding">{encoding}</GridColumn>}
         </Grid>
     );
 }
 
-export function GridColumn({
+function GridColumn({
     title,
     children,
 }: {

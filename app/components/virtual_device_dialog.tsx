@@ -9,6 +9,7 @@ import {
 } from "@mui/material";
 import { useState } from "react";
 import ActionDialog from "~/components/action_dialog";
+import DeviceSettingsFiles, { validProviderUrl } from "~/components/device_settings_files";
 import { type VirtualDevice, useFleetAction } from "~/hooks/fleet";
 
 export default function VirtualDeviceDialog({
@@ -23,14 +24,7 @@ export default function VirtualDeviceDialog({
     const [baseUrl, setBaseUrl] = useState(device?.config.base_url ?? "");
     const [apiKey, setApiKey] = useState("");
     const [model, setModel] = useState(device?.config.model ?? "");
-    const url = URL.canParse(baseUrl) ? new URL(baseUrl) : null;
-    const validUrl =
-        url &&
-        ["http:", "https:"].includes(url.protocol) &&
-        !url.username &&
-        !url.password &&
-        !url.search &&
-        !url.hash;
+    const validUrl = validProviderUrl(baseUrl);
     const keepKey = device && baseUrl.trim() === device.config.base_url;
     const validKey = /^[!-~]+$/.test(apiKey.trim()) || (keepKey && !apiKey.trim());
 
@@ -41,7 +35,7 @@ export default function VirtualDeviceDialog({
                 <Stack sx={{ gap: 2.5 }}>
                     <Typography variant="body2" color="text.secondary">
                         The manager sends subtitle text to this OpenAI-compatible API for translation. No
-                        worker installation is needed.
+                        worker installation is needed. Settings files never include the API key.
                     </Typography>
                     <TextField
                         autoFocus
@@ -84,7 +78,17 @@ export default function VirtualDeviceDialog({
                     />
                 </Stack>
             </DialogContent>
-            <DialogActions>
+            <DialogActions sx={{ flexWrap: "wrap", rowGap: 1 }}>
+                <DeviceSettingsFiles
+                    config={{ alias, base_url: baseUrl, model }}
+                    disabled={action.isPending}
+                    onImport={(draft) => {
+                        setAlias(draft.alias);
+                        setBaseUrl(draft.base_url);
+                        setModel(draft.model);
+                        setApiKey("");
+                    }}
+                />
                 <Button variant="outlined" color="error" disabled={action.isPending} onClick={onClose}>
                     Cancel
                 </Button>

@@ -46,6 +46,7 @@ Under **Add task**, **Video** supports both encoding and subtitle recognition. A
 
 [video/index.tsx](../app/insert/video/index.tsx) · `VideoInsertTaskDialog` manages files, settings, output refs, per-file or merged arguments and availability. It reuses initial arguments when the original clip sequence is unchanged. Otherwise combining calls the multi-input endpoint; a failed compatibility check turns combining off. The top-level type, not bitrate, selects the pipeline. `videoType` chooses video, whisper_video, whisper_video_llm, whisper or whisper_llm using the selected languages and subtitle-only switch. Photos submit type photo.
 
+- **Transcode worker** (also in Photos) and **Whisper worker** default to **Automatic**. A choice pins only that stage. **LLM worker** preselects the default as in Translate. Per-file language overrides determine which pins apply. Combined submissions create separate editable recognition and video rows.
 - **Show AV1** controls which clips participate in validation, merge compatibility, output naming and submission. Hidden clips stay in the editor until cleared or closed.
 - `onCommit()` reads output paths from the active output component. A waiting edit or merged job sends a single payload. After a partial batch failure, the editor keeps failed and hidden clips and removes successful submissions.
 - Nested `onEnd()` clears busy state, navigates new submissions to the dashboard or retries to failures, and calls the parent success handler. Edits stay on the waiting page.
@@ -68,10 +69,10 @@ Under **Add task**, **Video** supports both encoding and subtitle recognition. A
 | [`OutputTitle`](../app/insert/output_title.tsx) | Renders the output header and [folder picker](01_app_core.md#path-and-option-selectors) shared by video and photos. |
 | `OutputItem` | Shows a numbered output stem and the retained time range (`Full` if untrimmed). Click the stem to edit it; blur or Enter saves and Escape cancels. Submission combines the directory and stem with the existing extension or MP4 by default. |
 | `OutputItemRef` | `name` and `setName(stem)` expose the editable stem; `reset()` restores the input stem and `get()` returns the full destination. |
-| `ItemFrame` | Groups an option label, description and control within the editor. |
+| [SettingItemFrame](../app/components/settings/frame.tsx) | Uses the compact layout to group each option label, description and control. |
 | `OutputEditDialog` | Drafts rotation, languages and trims. **Advanced** expands the bitrate and filter fields. Requires nonnegative integer trims leaving positive duration, nonnegative integer rates and nonblank pixel format and zscale. Returns updated args or null. |
 
-[video/settings.tsx](../app/insert/video/settings.tsx) · `SettingsPanel` manages job policy, default rotation, subtitle generation, translation priority and advanced encoder controls. The parent-supplied `updateArgs` applies a transformation to merged arguments or to each clip. For example, changing the default rotation updates clips that still match the old default and preserves other rotations. The shared [transcode controls](../app/routes/settings/components/transcode.tsx) use the stacked layout in the video editor. Subtitle-only mode hides deletion, retry, rotation and encoding options.
+[video/settings.tsx](../app/insert/video/settings.tsx) · `SettingsPanel` manages job policy, default rotation, subtitle generation, translation priority and advanced encoder controls. The parent-supplied `updateArgs` applies a transformation to merged arguments or to each clip. For example, changing the default rotation updates clips that still match the old default and preserves other rotations. The shared [transcode controls](../app/components/settings/transcode.tsx) use the stacked layout in the video editor. Subtitle-only mode hides deletion, retry, rotation and encoding options.
 
 ## Photos
 

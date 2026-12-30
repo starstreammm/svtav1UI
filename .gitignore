@@ -1,6 +1,8 @@
 .DS_Store
 /.build/
 /.vscode/
+/actions-runner/
+/release.sh
 
 /node_modules/
 /src/data/

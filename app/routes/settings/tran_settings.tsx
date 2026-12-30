@@ -1,15 +1,15 @@
-import { Stack, Typography } from "@mui/material";
+import { Stack } from "@mui/material";
 import { islandGap } from "~/theme";
-import { SettingSection, SettingTitleFrame } from "./components/frame";
-import { PhotoSettings, VideoSettings } from "./components/transcode";
-import { useSettings } from "./function";
+import { SettingSection, SettingsStatus, SettingTitleFrame } from "~/components/settings/frame";
+import { PhotoSettings, VideoSettings } from "~/components/settings/transcode";
+import { useSettings } from "~/hooks/settings";
 import { defaultTranConfig } from "./default";
 
 export default function TranscodeSettingPage() {
     const { config, update, isError } = useSettings("transcode");
 
     if (!config) {
-        return <Typography>{isError ? "Transcode settings unavailable." : "Loading settings…"}</Typography>;
+        return <SettingsStatus name="Transcode" isError={isError} />;
     }
 
     return (

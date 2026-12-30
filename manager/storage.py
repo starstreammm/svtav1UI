@@ -58,24 +58,7 @@ SCHEMA = f"""
     CREATE TABLE eta_models(
         family TEXT, provider TEXT, count INTEGER, model BLOB, PRIMARY KEY(family,provider)
     );
-"""
-
-# Data only: import into the final schema, leaving v7-only columns at their defaults.
-IMPORT_V6 = """
-    INSERT INTO devices SELECT * FROM old.devices;
-    INSERT INTO virtual_devices SELECT * FROM old.virtual_devices;
-    INSERT INTO device_auth SELECT * FROM old.device_auth;
-    INSERT INTO settings SELECT * FROM old.settings;
-    UPDATE sequence SET value=(SELECT value FROM old.sequence);
-    INSERT INTO model_history SELECT * FROM old.model_history;
-    INSERT INTO eta_models SELECT * FROM old.eta_models;
-    INSERT INTO waiting_media(uid,type,payload,sort,priority,retry,errors,eta,estimates)
-        SELECT * FROM old.waiting_media;
-    INSERT INTO waiting_llm(uid,type,payload,sort,priority,retry,errors,eta,estimates)
-        SELECT * FROM old.waiting_llm;
-    INSERT INTO jobs(uid,type,kind,payload,sort,priority,state,device,lease,started,progress,
-                     detail,retry,errors,finished,result,parallel,phase,eta,estimate,paused_at,assignment)
-        SELECT * FROM old.jobs;
+    COMMIT;
 """
 
 
@@ -92,20 +75,20 @@ def database(*, debug=False):
         db = sqlite3.connect(":memory:")
     else:
         DATA_PATH.mkdir(mode=0o700, exist_ok=True)
-        db = sqlite3.connect(path, uri=True)
+        db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
     with db:
-        fresh = not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
-        importing = fresh and not debug and legacy.exists()
-        if fresh:
-            if importing:
-                db.execute("ATTACH DATABASE ? AS old", (legacy.as_uri() + "?mode=ro",))
-            db.executescript(SCHEMA + (IMPORT_V6 if importing else ""))
-        # Only a new heartbeat can establish that a worker is still online.
-        db.execute("UPDATE devices SET seen=0 WHERE seen!=0")
-    if importing:
-        db.execute("DETACH DATABASE old")
+        if not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+            if not debug and legacy.exists():
+                raise FileExistsError(
+                    f"Cannot import {legacy}. Back up the old manager volume and start "
+                    "with a new volume, or restore a populated v7 database."
+                )
+            db.executescript(SCHEMA)
+        else:
+            # Only a new heartbeat can establish that a worker is still online.
+            db.execute("UPDATE devices SET seen=0 WHERE seen!=0")
     return db
 
 

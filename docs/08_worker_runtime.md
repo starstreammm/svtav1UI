@@ -27,16 +27,18 @@ The first size is the distributable executable. The second includes intermediate
 | --- | --- |
 | `main()` | Parses default/run, pair, state, reset, help, version and background mode. For run/pair, takes the lock, loads or obtains credentials and selects foreground or background execution. |
 | `background(guard)` | Configures a detached `run` child with closed stdin and appended log output, releases the lock for the child, spawns and prints PID and log path. Pairing happens before detaching. |
-| `Report` | Serializable snapshot of lease, phase, active seconds, audio seconds, per-image timings for completed photo jobs, progress, detail and state. |
+| `Report` | Serializable snapshot of lease, phase, active seconds, audio seconds, per-image timings for completed photo jobs, live FFmpeg metrics, progress, detail and state. |
 | `Monitor`, `Monitor::update(progress, detail)` | Producer-side report sender and shared cancellation flag. Update clamps progress to 0–100 and truncates detail to 4096 characters. |
 | `Running`, `Running::drop()` | Owns the watch receiver, task handle and cancellation flag. Dropping sets the flag for native work and aborts the async task. |
 | `stop_jobs` | Drains active leases on disconnect timeout, shutdown or re-pairing, awaiting cancellation and cleaning only the matching staged files. |
-| `launch(lease, job)` | Starts with a running report, spawns `media::execute`, then publishes done at 100% or failed with error text. Returns the owning `Running`. |
-| `InputCheck::start(request)`, `checksum` | Hash mapped inputs in order on the blocking pool. Reuse a 1 MiB buffer and stop if the receiver closes. Return the lease and SHA-256 list or a path-specific error. |
-| `Reply` | Decodes flattened contact timing, optional job, lease cancellations, suspension, shutdown, input checks, tool checks, directory listings and inventory refresh requests. |
+| `launch(lease, job, batch)` | Starts with a running report, dispatches to `media::execute` or the local translation batch, then publishes done at 100% or failed with error text. Returns the owning `Running`. |
+| `InputCheck::start(request)`, `checksum` | Hash up to the first 3 MiB of each mapped input in order on the blocking pool. Reuse a 1 MiB buffer and stop if the receiver closes. Return the lease and SHA-256 list or a path-specific error. |
+| `Reply` | Decodes flattened contact timing, optional job, local model retention, lease cancellations, suspension, shutdown, input checks, tool checks, directory listings and inventory refresh requests. |
 | `run(auth, paired, detached)` | Maintains the client, collects reports and telemetry, renews on reconnect, updates cached state, retires acknowledged terminal/canceled leases, schedules fresh inventory and launches unseen leases. |
 
-The loop ticks every three seconds and skips missed ticks. A heartbeat exchange has a ten-second timeout. On transient errors it drops the connection and retries; after more than 15 seconds without contact on the error path it signals cancellation and aborts active tasks. The manager independently marks a worker offline after 12 seconds and requeues its work without spending retries. Ctrl+C, Unix SIGTERM and a confirmed remote stop (background mode only) cancel work and send an offline heartbeat before exit. Instant pause uses [child suspension](../worker/src/suspend.rs), leaving the heartbeat active. Missing registration prompts fresh pairing; rejected credentials stop the worker. A background process cannot read a new pairing token.
+The loop ticks every 833 ms and skips missed ticks. A heartbeat exchange has a ten-second timeout. On transient errors it drops the connection and retries; after more than 15 seconds without contact on the error path it signals cancellation and aborts active tasks. The manager independently marks a worker offline after 12 seconds and requeues its work without spending retries. Ctrl+C, Unix SIGTERM and a confirmed remote stop (background mode only) cancel work and send an offline heartbeat before exit. Instant pause uses [child suspension](../worker/src/suspend.rs), leaving the heartbeat active. Missing registration prompts fresh pairing; rejected credentials stop the worker. A background process cannot read a new pairing token.
+
+On macOS and Windows, [shared path resolution](../worker/src/shared_path.rs) accounts for mounts that expose different Unicode spellings (for example, NFC and NFD). If a component is missing, the worker looks for a unique canonically equivalent name in its parent directory. It does not guess between matches or follow a substitute symlink. This applies to input checks and execution, staging directories and mapping probes. Staging filenames and manager paths remain unchanged. Cancellation uses the same resolved targets as execution.
 
 ## Identity and local state
 
@@ -74,6 +76,7 @@ The loop ticks every three seconds and skips missed ticks. A heartbeat exchange 
 | Function | Responsibility |
 | --- | --- |
 | `list_models(path)` | Lists non-hidden subdirectories and BIN/GGUF files, limiting the name budget to 256 KiB. On Windows, the root lists local drives. |
+| `mapping_challenges(paths, id)` | Creates [mapping challenges](07_fleet_protocol.md#mapping-checks) on the blocking pool without overwriting files. After four seconds, removes leftovers that still contain the probe ID. |
 | `inspect(program, args)` | Captures combined output up to 32768 characters with a ten-second timeout. Returns diagnostic text for launch failures or timeouts. |
 | `gpu_info()` | Queries macOS system profiler, Windows CIM, or NVIDIA/PCI tools on other systems. |
 | `memory_info()` | Collects physical memory details with system profiler, Windows CIM or lshw. |

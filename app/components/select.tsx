@@ -1,8 +1,11 @@
 import { Select, MenuItem } from "@mui/material";
 import { Language, Rotate, type LanguageKey } from "~/models/const";
 
-
-export function RotateSelector({ value, onChange, small }: {
+export function RotateSelector({
+    value,
+    onChange,
+    small,
+}: {
     value?: number | null | "";
     onChange: (value: number | null) => void;
     small?: boolean;
@@ -17,7 +20,11 @@ export function RotateSelector({ value, onChange, small }: {
             displayEmpty
             size={small ? "small" : "medium"}
         >
-            {value === "" && <MenuItem value="" disabled>Mixed</MenuItem>}
+            {value === "" && (
+                <MenuItem value="" disabled>
+                    Mixed
+                </MenuItem>
+            )}
             <MenuItem value="null">None</MenuItem>
             {Rotate.map((option, index) => (
                 <MenuItem key={option} value={index}>
@@ -28,72 +35,51 @@ export function RotateSelector({ value, onChange, small }: {
     );
 }
 
-
-export function OrgLangSelector({ value, onChange, clearOnly = false }: {
+type LanguageSelectorProps = {
     value: LanguageKey | null | undefined;
     onChange: (value: LanguageKey | null) => void;
     clearOnly?: boolean;
-}) {
+} & ({ kind: "source" } | { kind: "destination"; org: LanguageKey | LanguageKey[] | null | undefined });
+
+export function LanguageSelector(props: LanguageSelectorProps) {
+    const { value, onChange, clearOnly = false } = props;
+    const destination = props.kind === "destination";
+    const org = destination ? props.org : null;
+    const originals = Array.isArray(org) ? org : org ? [org] : [];
+    const accepts = (key: string) =>
+        destination ? isValidDestination(originals, key) : key !== "zh-CN" && key !== "zh-TW";
     return (
         <Select
             value={value ?? "null"}
-            disabled={clearOnly && !value}
-            onChange={(e) => {
-                onChange(e.target.value === "null" ? null : e.target.value);
-            }}
+            disabled={(destination && org == null) || (clearOnly && !value)}
+            onChange={(event) => onChange(event.target.value === "null" ? null : event.target.value)}
             displayEmpty
             sx={{ width: 138, ml: 1 }}
         >
-            <MenuItem value={"null"}>None</MenuItem>
+            <MenuItem value="null">None</MenuItem>
+            {destination && value && !accepts(value) && (
+                <MenuItem value={value} disabled>
+                    {Language[value]}
+                </MenuItem>
+            )}
             {Object.entries(Language)
-                .filter(([key]) => key !== "zh-CN" && key !== "zh-TW")
-                .map(([key, value]) => (
+                .filter(([key]) => accepts(key))
+                .map(([key, label]) => (
                     <MenuItem key={key} value={key} disabled={clearOnly}>
-                        {value}
+                        {label}
                     </MenuItem>
-                ))
-            }
+                ))}
         </Select>
     );
 }
-
 
 export function isValidDestination(originals: LanguageKey[], destination: string) {
-    return destination !== "zh" && originals.every(original =>
-        original !== destination &&
-        !(original === "zh" && (destination === "zh-CN" || destination === "zh-TW"))
-    );
-}
-
-export function DestLangSelector({ org, value, onChange, clearOnly = false }: {
-    org: LanguageKey | LanguageKey[] | null | undefined;
-    value: LanguageKey | null | undefined;
-    onChange: (value: LanguageKey | null) => void;
-    clearOnly?: boolean;
-}) {
-    const originals = Array.isArray(org) ? org : org ? [org] : [];
     return (
-        <Select
-            value={value ?? "null"}
-            onChange={(e) => {
-                onChange(e.target.value === "null" ? null : e.target.value);
-            }}
-            displayEmpty
-            sx={{ width: 138, ml: 1 }}
-            disabled={org == null || (clearOnly && !value)}
-        >
-            <MenuItem value={"null"}>None</MenuItem>
-            {value && !isValidDestination(originals, value) &&
-                <MenuItem value={value} disabled>{Language[value]}</MenuItem>
-            }
-            {Object.entries(Language)
-                .filter(([key]) => isValidDestination(originals, key))
-                .map(([key, value]) => (
-                    <MenuItem key={key} value={key} disabled={clearOnly}>
-                        {value}
-                    </MenuItem>
-                ))
-            }
-        </Select>
+        destination !== "zh" &&
+        originals.every(
+            (original) =>
+                original !== destination &&
+                !(original === "zh" && (destination === "zh-CN" || destination === "zh-TW")),
+        )
     );
 }

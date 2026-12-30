@@ -55,11 +55,11 @@ Here is a complete example body for `POST /web/task/submit?priority=false`. The 
 }
 ```
 
-The response is an integer, for example `42`. It identifies this queue row, not all stages in the chain. To edit this waiting video, send the replacement body to `POST /web/task/submit?update=42`. Do not submit without `update` to edit an existing row. Once claimed, it is no longer editable through this route.
+The response is an integer, for example `42`. It identifies the recognition row. Find the separate video UID in `GET /web/task/waiting`. To edit recognition, send its stage body (`whisper_llm` here) to `POST /web/task/submit?update=42`. Do not submit without `update` to edit an existing row. Once claimed, it is no longer editable through this route.
 
 ## 2. Identify the next eligible worker
 
-[The scheduler](14_eta_scheduling.md) considers the whole available fleet. It prefers a free accelerator for recognition. Extraction requires an idle CPU lane. Only after Whisper begins on GPU or NPU may an unrelated video or photo encode start there. The matching video does not enter waiting until the manager publishes the SRT.
+[The scheduler](14_eta_scheduling.md) considers the whole available fleet. It prefers a free accelerator for recognition. Extraction requires an idle CPU lane. The matching video can start on another worker immediately, or share this worker after GPU or NPU recognition begins.
 
 `POST /web/devices/{device}/check` requests a presence report over the worker’s heartbeat. For example, the following HTTP response says files were found; it does not assert that FFmpeg includes libsvtav1 or that a plugin can load a model.
 
@@ -73,7 +73,7 @@ The response is an integer, for example `42`. It identifies this queue row, not 
 
 ## 3. Report an attempt
 
-During **Checking inputs**, the worker receives only the lease and mapped input paths in `input_check`, not an executable job. Both hosts hash each file in order. Only [matching checksums](07_fleet_protocol.md#input-checks) release the assignment. For the follow-up video after transcription the first staging target might be `/Volumes/NAS/.svt-734aac5d6bbc44a1bb723bde13c00d11-0.mp4`. The manager sees the same file under `/media/`. The worker must not write the final `film.mp4` directly.
+During **Checking inputs**, the worker receives only the lease and mapped input paths in `input_check`, not an executable job. Both hosts hash up to the first 3 MiB of each file in order. Only [matching checksums](07_fleet_protocol.md#input-checks) release the assignment. For the video job the first staging target might be `/Volumes/NAS/.svt-734aac5d6bbc44a1bb723bde13c00d11-0.mp4`. The manager sees the same file under `/media/`. The worker must not write the final `film.mp4` directly.
 
 The following request and response are the decoded **string contents** of the two `Envelope.json` fields, not literal protobuf messages. The worker is encoding and has already supplied its inventory.
 
@@ -115,8 +115,8 @@ The empty `cancel` list lets the job continue. `job: null` means no additional a
 | Observation | Interpretation |
 | --- | --- |
 | `GET /web/dashboard` shows 100% and “Checking output” | The manager is validating the staged file. It has not yet committed the completed result. |
-| `GET /web/task/completed` shows video output `/media/film.mp4` | The follow-up encode of the original inputs was published after recognition. |
-| The Whisper result contains `/media/film.en.srt` | Recognition finished. Look for the queued video and a separate translation under `GET /web/task/waiting/llm` or in the dashboard. |
+| `GET /web/task/completed` shows video output `/media/film.mp4` | The encode was published independently of recognition. |
+| The Whisper result contains `/media/film.en.srt` | Recognition finished. Look for the new translation under `GET /web/task/waiting/llm` or in the dashboard. |
 | The LLM result contains `/media/film.fr.srt` | The final subtitle was published. Each completed stage has its own UID, executing worker and finish timestamp. |
 
 If a stage fails, inspect `GET /web/task/failed` for the error list and compare the manager and worker paths. An automatic retry keeps the UID but changes the lease. Manual retry creates a new UID. A failed translation does not imply that the earlier MP4 or English SRT must be regenerated.

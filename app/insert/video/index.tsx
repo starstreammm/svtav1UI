@@ -7,12 +7,12 @@ import { useNavigate } from "react-router";
 
 import type { VideoTaskInfo, VideoTranscodeArgs } from "~/models/task";
 import type { VideoWaiting } from "~/models/waiting";
-import { useFunctionHealth } from "~/hooks/health";
+import { mediaWorkerLock, useFunctionHealth, useHealthQuery } from "~/hooks/health";
 import type { VideoResponse, VideoInsertConfig } from "../models";
 import { pushError, pushMsg } from "~/components/error_popout";
 import { useOutputDirectory } from "~/components/path_dialog";
 import { isValidDestination } from "~/components/select";
-import { useTaskSettings } from "~/routes/settings/function";
+import { useTaskSettings } from "~/hooks/settings";
 import { fetchMultiTaskInfo, videoTaskLock, videoType } from "./function";
 import { probeInputs, submitTask } from "../media";
 import InputPart from "../file_selector";
@@ -35,12 +35,16 @@ export default function VideoInsertTaskDialog({
 }) {
     const navigate = useNavigate();
     const health = useFunctionHealth();
+    const { data } = useHealthQuery(false);
     const initialTask = edit_task ?? retry_task;
     const subtitlesOnly = initialTask ? !initialTask.type.includes("video") : startWithSubtitlesOnly;
 
     const { settings, setSettings, isError, reset } = useTaskSettings(initialTask?.settings);
     const [config, setConfig] = useState<VideoInsertConfig>(() => ({
         priority: false,
+        transcode_worker_id: initialTask?.transcode_worker_id ?? null,
+        whisper_worker_id: initialTask?.whisper_worker_id ?? null,
+        llm_worker_id: initialTask?.llm_worker_id ?? null,
         multi_in_one: (initialTask?.input.length ?? 0) > 1,
         only_subtitle: subtitlesOnly,
         allow_av1: subtitlesOnly || initialTask?.input.some(file => file.codec === "av1") === true,
@@ -107,14 +111,32 @@ export default function VideoInsertTaskDialog({
         ? (multiTaskArgs ? [multiTaskArgs] : [])
         : files.map(file => file.args);
     const editArgs = edit_task && taskArgs[0];
-    const invalidTranslation = taskArgs.some(args => args.tran &&
-        (!args.subtitle || !isValidDestination([args.subtitle], args.tran)));
-    const lock = config.subtitle !== undefined && taskArgs.length > 0 && taskArgs.every(args => !args.subtitle)
-        ? "Select a subtitle language."
-        : invalidTranslation
-            ? "Choose a different translation language."
-            : (config.only_subtitle ? health.whisper : health.video) ??
-                videoTaskLock(health, taskArgs, config.only_subtitle);
+    const llmWorkerId = config.llm_worker_id ?? data?.llm_default;
+    const llmWorker = data?.llm_workers.find((worker) => worker.id === llmWorkerId);
+    const hasSubtitles = taskArgs.some((args) => !!args.subtitle);
+    const pipeline = (args: VideoTranscodeArgs) => ({
+        type: videoType(args, config.only_subtitle),
+        transcode_worker_id: config.only_subtitle ? null : config.transcode_worker_id,
+        whisper_worker_id: args.subtitle ? config.whisper_worker_id : null,
+        llm_worker_id: args.tran ? llmWorker?.id : null,
+    });
+    const invalidTranslation = taskArgs.some(
+        (args) => args.tran && (!args.subtitle || !isValidDestination([args.subtitle], args.tran)),
+    );
+    const lock =
+        config.subtitle !== undefined && taskArgs.length > 0 && !hasSubtitles
+            ? "Select a subtitle language."
+            : invalidTranslation
+              ? "Choose a different translation language."
+              : ((config.only_subtitle ? health.whisper : health.video) ??
+                videoTaskLock(health, taskArgs, config.only_subtitle) ??
+                (config.only_subtitle
+                    ? null
+                    : mediaWorkerLock(data?.media_workers, "video", config.transcode_worker_id)) ??
+                (hasSubtitles
+                    ? mediaWorkerLock(data?.media_workers, "whisper", config.whisper_worker_id)
+                    : null) ??
+                (taskArgs.some((args) => args.tran) && !llmWorker ? "Choose an LLM worker." : null));
     const canSubmit =
         !!directory.value &&
         files.length > 0 &&
@@ -146,7 +168,7 @@ export default function VideoInsertTaskDialog({
             }
             submitTask(
                 {
-                    type: videoType(taskArgs[0], config.only_subtitle),
+                    ...pipeline(taskArgs[0]),
                     input: files.map((f) => f.info),
                     output,
                     args: taskArgs[0],
@@ -175,7 +197,7 @@ export default function VideoInsertTaskDialog({
                     }
                     return submitTask(
                         {
-                            type: videoType(file.args, config.only_subtitle),
+                            ...pipeline(file.args),
                             input: [file.info],
                             output,
                             args: file.args,
@@ -278,6 +300,8 @@ export default function VideoInsertTaskDialog({
                 </Paper>
                 <Paper className="island">
                     <SettingsPart
+                        llmWorker={llmWorker}
+                        hasSubtitles={hasSubtitles}
                         settings={settings}
                         setSettings={setSettings}
                         onReset={reset}

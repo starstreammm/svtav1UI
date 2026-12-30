@@ -54,9 +54,9 @@ impl Plugin {
 }
 
 pub fn plugin_files() -> Result<impl Iterator<Item = (&'static str, PathBuf)>> {
-    let dir = env::current_dir()?;
+    let worker = env::current_exe()?;
     Ok(["llama", "mlx"].into_iter().filter_map(move |name| {
-        let path = dir.join(library_filename(format!("svt_{name}")));
+        let path = worker.with_file_name(library_filename(format!("svt_{name}")));
         path.is_file().then_some((name, path))
     }))
 }
@@ -82,9 +82,10 @@ pub fn discover() -> Result<HashMap<String, String>> {
     Ok(found)
 }
 
-struct Model {
+pub struct Model {
     plugin: &'static Plugin,
     handle: Handle,
+    path: CString,
 }
 
 impl Drop for Model {
@@ -140,6 +141,7 @@ impl Model {
 }
 
 pub fn translate(
+    cached: &mut Option<Model>,
     job: &Value,
     cancelled: &AtomicBool,
     progress: impl Fn(f64, String),
@@ -184,12 +186,29 @@ pub fn translate(
         cues.push((index, timing, body));
     }
     ensure!(!cues.is_empty(), "Empty subtitle");
-    progress(0., format!("Loading {backend}"));
-    let handle = unsafe { (plugin.create)() };
-    ensure!(!handle.is_null(), "Plugin initialization failed");
-    let model = Model { plugin, handle };
-    model.check(unsafe { (plugin.load)(handle, path.as_ptr()) })?;
-    model.check(unsafe { (plugin.configure)(handle, tokens, temperature) })?;
+    ensure!(!cancelled.load(Ordering::Acquire), "Cancelled");
+    // Drop a different model before allocating its replacement. Only successful
+    // generation returns the handle to the batch; errors unwind through Drop.
+    let model = match cached
+        .take()
+        .filter(|m| std::ptr::eq(m.plugin, plugin) && m.path == path)
+    {
+        Some(model) => model,
+        None => {
+            progress(0., format!("Loading {backend}"));
+            let handle = unsafe { (plugin.create)() };
+            ensure!(!handle.is_null(), "Plugin initialization failed");
+            let model = Model {
+                plugin,
+                handle,
+                path,
+            };
+            model.check(unsafe { (plugin.load)(handle, model.path.as_ptr()) })?;
+            model
+        }
+    };
+    model.check(unsafe { (plugin.configure)(model.handle, tokens, temperature) })?;
+    progress(0., format!("Translating {} cues", cues.len()));
     let mut start = 0;
     let mut output = String::new();
     while start < cues.len() {
@@ -246,5 +265,6 @@ pub fn translate(
             .context("Missing SRT destination")?,
     )?
     .write_all(output.as_bytes())?;
+    *cached = Some(model);
     Ok(())
 }

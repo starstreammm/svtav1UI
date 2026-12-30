@@ -4,6 +4,9 @@ import { type LanguageKey } from "~/models/const";
 
 export interface VideoInsertConfig {
     priority: boolean;
+    transcode_worker_id: string | null;
+    whisper_worker_id: string | null;
+    llm_worker_id: string | null;
 
     allow_av1: boolean;
     multi_in_one: boolean;

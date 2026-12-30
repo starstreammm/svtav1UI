@@ -67,7 +67,7 @@ Workers need TCP **33300** for enrollment and **33301** for authenticated connec
 
 Use one manager per database. The manager stores `queue-v7.sqlite3` and the private fleet CA `authority.pem` together in `/app/manager/data`. Compose uses `aio-data` for AIO and `manager-data` for the standalone manager. Back up the stopped manager's volume before upgrading. Keep it private and separate from shared media.
 
-**Upgrading:** The manager initializes an empty database in one transaction. It does not patch a populated schema. On first start with an empty v7 database, the manager copies an existing v6 database in one transaction, including registrations, settings, the UID sequence, queues, history and ETA models. Keep the same CA and worker identities. The v6 file remains untouched; allow space for both copies and do not run the old manager alongside the new one. If moving from a pre-v6 schema, finish outstanding work and record settings before the upgrade. Use matching releases, re-pair workers and restore their configuration. Only for that fresh setup, give AIO a new worker identity volume so first-run pairing runs again.
+**Upgrading:** Keep an existing v7 database, fleet CA and worker identities together. The manager initializes empty databases in one transaction and does not patch or import older schemas. For v6 or earlier, finish outstanding work and record settings before switching to a [fresh manager volume](docs/13_deployment.md#pairing-and-persistent-state). Re-pair workers and restore their configuration. For a fresh AIO setup, use a new worker identity volume as well.
 
 ## Pair a worker
 
@@ -103,6 +103,8 @@ Background mode prints the process ID and writes to `svt-worker.log`. The log, s
 
 Reset is local only. It leaves the manager’s device record, models and media untouched. Pair again with `svt-worker pair -` to register a new device.
 
+In **Device settings**, **Export** downloads the current settings as JSON. **Import** opens a `.json` file in the browser. Review the draft and choose **Save** to apply it. Virtual device exports omit the API key.
+
 **Installed tools** checks automatically during setup. After setup, choose **Device → More → Settings → Check** to look for FFmpeg and whisper-cli on PATH and local LLM plugin files. **Whisper models** appears when whisper-cli is found; **Local inference** appears when a plugin is found. The result also appears under **Info → Software**. This does not run tools, load models or change task eligibility.
 
 Install only the tools the device needs:
@@ -111,7 +113,7 @@ Install only the tools the device needs:
 - **Generate subtitles:** FFmpeg (for mono 16 kHz audio) and whisper.cpp's `whisper-cli` on PATH. Set the ASR model and optional VAD model on the device card. Select CPU, a detected GPU backend, or NPU with an OpenVINO-enabled whisper-cli, compatible encoder and NPU runtime. Use **System → Recheck functions** after installing tools.
 - **Translate subtitles:** Configure a local plugin and model on a paired worker, or choose **Add virtual device** from the **Device** menu shown when you hover over **Add device** or tap the arrow beside it. Enter a name, OpenAI-compatible base URL (including any /v1 prefix), API key and model ID. Only the manager calls the API, sending subtitle text to the provider. Choose a local worker for private inference.
 
-The first configured LLM worker becomes the **Default worker** in **Translation**. This default applies to translations after transcription and is preselected in **Translate**. Choose another **LLM worker** for a batch without changing the default. Tasks assigned to an offline or paused worker wait for it to reconnect or resume. Edit a waiting task to reassign it.
+The first configured LLM worker becomes the **Default worker** in **Translation**. Both **Generate Subtitles** and **Translate** preselect this worker. Choose another **LLM worker** for a batch without changing the default. Tasks assigned to an offline or paused worker wait for it to reconnect or resume. Edit a waiting task to reassign it.
 
 ### Shared paths
 
@@ -119,13 +121,17 @@ Enter manager-side paths in task dialogs. For example, a normal rule with find `
 
 The manager rewrites inputs, final output paths and staging paths at dispatch. **Longest first** chooses the longest actual matched prefix; ties use list order. **Manual** takes the first match in the displayed order. Only one rule applies. Unmatched paths stay unchanged. Model paths are local to each device and never rewritten.
 
-Before a physical worker starts, the manager reads each original input and the worker reads its mapped path. Both compute SHA-256 over the entire file. The dashboard shows **Checking inputs** during this step. A missing or unreadable file or a checksum mismatch sends the whole task directly to **Failed**, without automatic retries. Check the mounts and path rules before retrying. Upgrade the manager and workers together: workers without input-check support cannot run tasks. For API translations, only the manager reads the SRT.
+Type paths directly or use the folder buttons to fill in **Manager path**, **Worker path** or **System → Hide folder prefixes**. You can edit a picked path. Hidden prefixes affect display only.
+
+Saving a new or changed mapping requires an online worker. For a regex, the manager finds every matching folder and expands the replacement for each one. For example, `^/mnt/([^/]+)/` checks each immediate subfolder of `/mnt/`, not its files. The worker must be able to create a temporary file in each mapped folder, and the manager must read and delete each file within **3 seconds**. If any check fails or a pattern matches no folders, the settings stay unsaved. Check the paths, mounts and permissions, then retry without closing the dialog.
+
+Before a physical worker starts, the manager reads each original input and the worker reads its mapped path. Both compute SHA-256 over only the first **3 MiB** of each file, or the whole file if smaller. Differences beyond that prefix go undetected. The dashboard shows **Checking inputs** during this step. A missing or unreadable file or a checksum mismatch sends the whole task directly to **Failed**, without automatic retries. Check the mounts and path rules before retrying. Upgrade the manager and workers together: older versions that hash entire files will report mismatches for files larger than 3 MiB. For API translations, only the manager reads the SRT.
 
 ### Inference plugins
 
-The worker looks in its **current working directory** for the exact platform filenames. On macOS these are `./libsvt_llama.dylib` and `./libsvt_mlx.dylib`. For llama.cpp on Linux use `./libsvt_llama.so`, and on Windows use `.\svt_llama.dll`. Launch from a trusted directory: the worker loads both libraries if present and reports each usable backend to the manager. Choose one under **Device → More → Settings → Local inference**.
+The worker looks for plugins **beside the worker executable**, regardless of where you launch it. On macOS the filenames are `libsvt_llama.dylib` and `libsvt_mlx.dylib`. For llama.cpp on Linux use `libsvt_llama.so`, and on Windows use `svt_llama.dll`. Install only trusted libraries: the worker loads both if present and reports each usable backend to the manager. Choose one under **Device → More → Settings → Local inference**.
 
-For a prebuilt worker, extract the matching [release archives](./docs/13_deployment.md#native-release-archives) into the directory you launch it from. Keep `mlx.metallib` next to the MLX library. To download a shader for your Mac, run `sh download-mlx-metallib.sh` there. The script is included in the MLX archive and available separately on the GitHub release. It verifies the download and installs the shader and license without Python or Xcode.
+For a prebuilt worker, extract the matching [release archives](./docs/13_deployment.md#native-release-archives) into the directory containing the worker executable. The MLX archive contains only `libsvt_mlx.dylib` and `download-mlx-metallib.sh`. Before starting the worker, run `sh download-mlx-metallib.sh` in that directory on your Mac. It verifies the download and installs `mlx.metallib` and `MLX-LICENSE` next to the plugin without Python or Xcode.
 
 Build either backend independently. llama.cpp needs CMake, a C++ toolchain and libclang. MLX needs Apple silicon, macOS 14+ and Swift 6.3+.
 
@@ -134,27 +140,27 @@ The `mlx` command downloads the precompiled shader for the build host's macOS ve
 ```sh
 ./inference/build.sh llama
 ./inference/build.sh mlx
-cd inference/plugins
-../../worker/target/release/svt-worker
+cp inference/plugins/* worker/target/release/
+worker/target/release/svt-worker
 ```
 
 Include `MLX-LICENSE` when redistributing the downloaded shader. Use a GGUF file with a chat template for llama.cpp or a local MLX model directory including tokenizer and weights for MLX. See [the versioned C ABI](./inference/svt.h) for the streaming and cancellation contract. Restart after replacing a loaded library.
 
 ## Task lifecycle
 
-Under **Add task**, choose **Video**, **Photo** or **Translate**. Video and Photo require an active worker. Translate only needs a configured LLM worker, even if it is offline. **Video** also opens for subtitle-only work when only Whisper is active. In the video editor, enable **Generate Subtitles**, choose a source language and optionally a translation language. Turn on **Generate Subtitles Only** to skip encoding. Recognition always precedes matching video work. Once the original SRT is published, video and translation may run independently. On Waiting, Completed and Failed, hover over or click the filter icon to match any combination of Video, Photo, Subtitle and Translate tags. Select **All tasks** to reset. Translations have a separate queue.
+Under **Add task**, choose **Video**, **Photo** or **Translate**. Video and Photo require an active worker. Translate only needs a configured LLM worker, even if it is offline. **Video** also opens for subtitle-only work when only Whisper is active. In the video editor, enable **Generate Subtitles**, choose a source language and optionally a translation language. Turn on **Generate Subtitles Only** to skip encoding. Leave **Transcode worker** and **Whisper worker** on **Automatic** or choose a worker for each stage. Encoding and recognition enter the queue separately and can run in parallel. Translation needs the original SRT, not the finished video. On Waiting, Completed and Failed, hover over or click the filter icon to match any combination of Video, Photo, Subtitle and Translate tags. Select **All tasks** to reset. Translations have a separate queue.
 
 New video and photo tasks load the manager’s transcode defaults. Edits and retries start with the task’s saved settings. Changes in these editors apply to the task, not the defaults. **Batch Rename** previews output names for selected rows without renaming source files. See [task editors](docs/03_app_insert.md) for details.
 
-Click a task row for full paths and worker details. Drag a waiting row to reorder it or use **Move to top**. Both waiting lists show the earliest estimated local finish for the queued stage, including work ahead. Completed and Failed show actual finish times. Deleting history does not delete files. Use **System → Hide folder prefixes** to shorten paths in the lists without changing worker mappings.
+Click a task row for full paths and worker details. On the dashboard, use the arrow next to the percentage for live progress and cancellation. Drag a waiting row to reorder it or use **Move to top**. Both waiting lists show the earliest estimated local finish for the queued stage, including work ahead. Completed and Failed show actual finish times. Deleting history does not delete files. Use **System → Hide folder prefixes** to shorten paths in the lists without changing worker mappings.
 
-Audio extraction and Whisper stay on one worker. FFmpeg and CPU recognition run serially. GPU or OpenVINO NPU recognition can overlap another encode only after extraction. A local LLM owns its worker until unloaded. The manager uses [duration estimates and online scheduling](docs/14_eta_scheduling.md); a dash means no timing estimate yet.
+Audio extraction and Whisper stay on one worker. FFmpeg and CPU recognition run serially. GPU or OpenVINO NPU recognition can overlap another encode only after extraction. A local worker finishes its planned media work before loading an LLM. It then translates all ready jobs assigned to it, reusing the model before returning to media. Virtual devices and the manager API can translate whenever their SRT is ready. The manager uses [duration estimates and online scheduling](docs/14_eta_scheduling.md); a dash means no timing estimate yet.
 
 Click **Pause** to suspend processing at the next heartbeat, or hover over it to choose **Pause after current work**. Virtual devices and workers running local LLM inference only support the latter option from the card. Click **Play** to resume. For workers started with `-d`, choose **More → Stop worker** and confirm to exit the process. Start it again on the worker host with `svt-worker run -d`; no new pairing is needed. Stop foreground workers with Ctrl+C. Only virtual devices use **Offline** and **Bring online**. Stopping a worker, taking a virtual device offline, losing contact (12 seconds) or restarting the manager returns unfinished tasks to waiting.
 
-The alarm schedules a one-time pause in local time. The scheduler skips tasks expected to overrun it. At the alarm, no new work starts. The device stays online and pauses once all running tasks finish or you cancel them. Cancel instead sends work to Failed. Retry or discard failed recognition to unblock a matching video.
+The alarm schedules a one-time pause in local time. The scheduler skips tasks expected to overrun it. At the alarm, no new work starts. The device stays online and pauses once all running tasks finish or you cancel them. Cancel instead sends work to Failed. Failed recognition leaves the video free to finish and keeps the source for retry.
 
-Workers write hidden, per-attempt files on shared storage. The manager checks outputs before publishing them and enforces overwrite policy. **Source deletion is on by default for video and photo jobs.** To keep originals, turn off **Delete Source File** in **System** or in the task editor before submitting. The manager deletes eligible sources only after successful publication.
+Workers write hidden, per-attempt files on shared storage. The manager checks outputs before publishing them and enforces overwrite policy. **Source deletion is on by default for video and photo jobs.** To keep originals, turn off **Delete Source File** in **System** or in the task editor before submitting. For combined tasks, deletion waits for both video and original subtitles to publish. Translation reads the SRT and does not need the source video.
 
 ## Local manager for testing and debugging only
 

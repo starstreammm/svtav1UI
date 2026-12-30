@@ -8,22 +8,22 @@ The worker links the [Rust host](../inference/src/lib.rs), not the model runtime
 
 The [release archives](13_deployment.md#native-release-archives) are separate from the worker executable. **No Docker image bundles an inference backend or Whisper.** For native local translation:
 
-1. Choose the archive matching the worker's release, OS and architecture. llama.cpp ships as `libsvt_llama.so` on Linux, `svt_llama.dll` on Windows and `libsvt_llama.dylib` on macOS. MLX ships only for Apple silicon; keep `libsvt_mlx.dylib` and `mlx.metallib` together.
-2. Extract the files directly into a trusted directory and launch the worker **from that directory**. The executable can be elsewhere. To replace the bundled shader with one for the current Mac, run `sh download-mlx-metallib.sh` there. The [downloader](../inference/download-mlx-metallib.sh) selects a pinned MLX Metal wheel for the host OS, verifies its SHA-256 and extracts `mlx.metallib` and `MLX-LICENSE`.
-3. Open **Device → More → Settings → Local inference**. If both libraries load, the manager offers both `llama` and `mlx`. Select one and set a worker-local GGUF file for llama.cpp or an MLX model directory with tokenizer and weights. Model files are not in the release archives.
+1. Choose the archive matching the worker's release, OS and architecture. llama.cpp ships as `libsvt_llama.so` on Linux, `svt_llama.dll` on Windows and `libsvt_llama.dylib` on macOS. MLX ships only for Apple silicon.
+2. Extract the files **beside the worker executable**. For MLX, run `sh download-mlx-metallib.sh` there on the Mac that will run the worker. The included [downloader](../inference/download-mlx-metallib.sh) selects a pinned MLX Metal wheel for the host OS, verifies its SHA-256 and extracts `mlx.metallib` and `MLX-LICENSE` alongside `libsvt_mlx.dylib`.
+3. Launch the worker from any directory. Open **Device → More → Settings → Local inference**. If both libraries load, the manager offers both `llama` and `mlx`. Select one and set a worker-local GGUF file for llama.cpp or an MLX model directory with tokenizer and weights. Model files are not in the release archives.
 
 ## Host reference
 
 | Symbol | Responsibility |
 | --- | --- |
-| `plugin_files()` | Checks the platform filenames in the current working directory. Yields available backend IDs and absolute paths in order (llama, then MLX) without loading libraries. |
+| `plugin_files()` | Checks the platform filenames beside the running worker executable. Yields available backend IDs and absolute paths in order (llama, then MLX) without loading libraries. |
 | `Plugin`, `Plugin::open(path)` | Holds the live library, build description and function pointers. Opening checks ABI version 1, reads the description and resolves the required symbols. |
 | `discover()` | Opens uncached candidates, logs and skips failures, and returns backend → description for currently discovered plugins. The mutex-protected `PLUGINS` cache keeps loaded libraries alive for the process lifetime. Restart after replacing one. |
 | `Handle`, `Emit` | Raw opaque pointer and C-compatible streaming callback type used at the FFI boundary. |
 | `Model`, `Model::drop()` | Owns one handle and a reference to the cached plugin. Drop unloads the handle, not the library. |
 | `Model::check(status)` | Converts nonzero status to an error by copying the plugin's error text. |
 | `Model::generate(messages, cancelled)` | Encodes chat messages as a JSON C string and calls the blocking generator. Its nested `Stream` holds model, cancellation flag and accumulated bytes. The `emit` callback appends bytes or requests cancellation and returns zero. UTF-8 is decoded after generation. |
-| `translate(job, cancelled, progress)` | Selects a cached backend by ID, reads SRT, creates and configures a model, translates batches, reports progress and creates a new staged SRT. The model lives for this job, not across jobs. |
+| `translate(cached, job, cancelled, progress)` | Reads one SRT, reuses the batch’s handle only for the same plugin and model path, configures generation for this job and creates a new staged SRT. A different model is unloaded before its replacement loads. Failed generation drops the handle. Ending the batch releases it before media runs. |
 
 The SRT reader normalizes CRLF, strips a leading BOM, splits cues into ID, timing and body, and joins multiline bodies with spaces. Each batch contains whole cues budgeted by `max_input` characters. The host appends a user translation instruction to the configured messages. It removes the optional leading `Singal: yyytttqqq.` line requested by the default prompt, requires exactly one nonblank output line per cue, preserves IDs and timings, and checks cancellation between batches and before writing. The plugin receives messages, not the subtitle file or provider key.
 

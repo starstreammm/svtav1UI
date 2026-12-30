@@ -1,6 +1,6 @@
 [package]
 name = "svt-worker"
-version = "5.0.0-rc1"
+version = "5.0.0-rc2"
 edition = "2021"
 
 # Keep debug symbols for the worker itself, not its dependency tree.
@@ -35,3 +35,6 @@ tonic = { version = "0.12", default-features = false, features = ["channel", "pr
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+unicode-normalization = "0.1"

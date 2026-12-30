@@ -59,13 +59,13 @@ See [AGENTS.md](../AGENTS.md) for contribution rules, data safety and the contra
 2. **Submit.** The client sends a typed body with manager paths. The manager validates files and output conflicts, then stores a waiting row with an integer `uid`. Priority and drag-and-drop change queue order.
 3. **Claim.** The manager uses [online finish-time scheduling](14_eta_scheduling.md) with queue order for ties. A random `lease` identifies this attempt, not the worker or the task. GPU/NPU recognition after audio extraction can overlap one video or photo job on the same device.
 4. **Check and execute.** The manager withholds a physical worker's assignment until both sides report matching [input checksums](07_fleet_protocol.md#input-checks). The worker reports progress and writes only to staging targets. A completed report triggers manager-side validation, not immediate publication.
-5. **Publish or retry.** The manager validates outputs, renames them to final paths and saves history. Transcription can enqueue video and translation after SRT publication. A later stage may run on another machine. A failed attempt either returns to waiting or enters failed history.
+5. **Publish or retry.** The manager validates outputs, renames them to final paths and saves history. Video and recognition can run concurrently on different workers. Translation starts only after SRT publication. Shared source cleanup waits for both media jobs. A failed attempt either returns to waiting or enters failed history.
 
 ## Which identifier do I need?
 
 | Identifier | Lifetime and use |
 | --- | --- |
-| Device UUID | Stable across ordinary renewals. Used by device HTTP routes and pinned translations. Only physical workers have a client certificate with this UUID. It is not a credential. |
+| Device UUID | Stable across ordinary renewals. Used by device HTTP routes and pinned task stages. Only physical workers have a client certificate with this UUID. It is not a credential. |
 | Pairing token | One in-memory invitation, single use, renewed every second while pairing. Expires after 13 seconds without renewal. The browser appends `@address` to the secret and public CA token. |
 | Client certificate and private key | Authenticate a worker. Rotated on reconnect; subject to an inactivity limit and TLS validity. |
 | Task `uid` | SQLite row ID used to edit, reorder, cancel or remove work. A downstream task has its own ID. |

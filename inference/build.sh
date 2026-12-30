@@ -17,7 +17,7 @@ case "${1:-}" in
         (cd plugins && sh ../download-mlx-metallib.sh)
         swift package --package-path mlx --disable-automatic-resolution resolve
 
-        # Swift Build compiles .metal sources, but we ship the precompiled shader.
+        # Skip compiling .metal sources because MLX uses a downloaded shader.
         generated=mlx/.build/checkouts/mlx-swift/Source/Cmlx/mlx-generated
         tmp=$(mktemp -d mlx/.build/shaders.XXXXXXXX)
         trap 'if [ -d "$tmp/metal" ]; then mv "$tmp/metal" "$generated/"; fi; rmdir "$tmp"' EXIT

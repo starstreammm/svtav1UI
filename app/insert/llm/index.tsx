@@ -12,10 +12,12 @@ import { Language, type LanguageKey } from "~/models/const";
 import type { LLMResponse } from "../models";
 import { pushMsg } from "~/components/error_popout";
 import { NobarOverflow } from "~/components/frame";
-import { DestLangSelector, isValidDestination } from "~/components/select";
+import { LanguageSelector, isValidDestination } from "~/components/select";
 import { PathField } from "~/components/path_dialog";
-import { SettingItemFrame } from "~/routes/settings/components/frame";
-import { LLMSettingPage, LLMWorkerSelector } from "~/routes/settings/llm_settings";
+import WorkerSelector from "~/components/worker_selector";
+import { SettingItemFrame, SettingsStatus } from "~/components/settings/frame";
+import TranslationFields from "~/components/settings/translation";
+import { useSettings } from "~/hooks/settings";
 import { submitTask, getOutputPath, getOriginalLanguage } from "./function";
 import InputPart from "../file_selector";
 import { appendUniqueFiles, findDuplicatePath } from "../file_paths";
@@ -32,6 +34,7 @@ export default function InsertLLMTaskDialog({
     onCancel: () => void
 }) {
     const navigate = useNavigate();
+    const { config, update, isError } = useSettings("translator");
     const { translator: lock } = useFunctionHealth();
     const { data: health } = useHealthQuery(false);
     const workers = health?.llm_workers ?? [];
@@ -175,10 +178,11 @@ export default function InsertLLMTaskDialog({
                             </>
                         )}
                         <SettingItemFrame title="Translate Language">
-                            <DestLangSelector
+                            <LanguageSelector
+                                kind="destination"
                                 org={originals}
                                 value={destLang}
-                                onChange={(value) => setDestLang(value)}
+                                onChange={setDestLang}
                             />
                         </SettingItemFrame>
                         {invalidDestination && (
@@ -186,14 +190,19 @@ export default function InsertLLMTaskDialog({
                                 {destinationError}
                             </Typography>
                         )}
-                        <LLMWorkerSelector
+                        <WorkerSelector
+                            kind="llm"
                             title="LLM worker"
                             workers={workers}
                             worker={worker}
                             disabled={inserting}
                             onChange={setWorkerId}
                         />
-                        <LLMSettingPage embedded />
+                        {config ? (
+                            <TranslationFields config={config} update={update} embedded />
+                        ) : (
+                            <SettingsStatus name="Translator" isError={isError} />
+                        )}
                     </NobarOverflow>
                 </Paper>
             </EditorContent>

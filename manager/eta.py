@@ -34,17 +34,24 @@ def photo_features(task, benchmark):
 
 def features(phase, task, worker, translator):
     """Return numeric predictors and the work units for the rate target."""
-    args = task["args"]
     if phase == "llm":
         size = task["input_bytes"]
         return [size, translator.max_input, translator.max_tokens, translator.temperature], max(
             1, size
         )
     files = task["input"]
-    pixels = sum(item["width"] * item["height"] for item in files)
-    size = sum(item["size"] for item in files)
+    args = task["args"]
     duration = sum(item["duration"] for item in files) - args["trim_start"] - args["trim_end"]
+    if phase == "whisper":
+        return [
+            duration,
+            translator.max_context,
+            translator.max_length_segment,
+            int(bool(worker["config"]["vad_model"])),
+        ], duration
+    size = sum(item["size"] for item in files)
     if phase == "video":
+        pixels = sum(item["width"] * item["height"] for item in files)
         frames = duration * max(1, files[0]["frame_rate"])
         return [
             frames,
@@ -55,14 +62,7 @@ def features(phase, task, worker, translator):
             task["settings"]["lookahead"],
             int("10" in args["pix_fmt"]),
         ], frames
-    if phase == "audio":
-        return [duration, len(files), size, max(f["audio_bit_rate"] for f in files)], duration
-    return [
-        duration,
-        translator.max_context,
-        translator.max_length_segment,
-        int(bool(worker["config"]["vad_model"])),
-    ], duration
+    return [duration, len(files), size, max(f["audio_bit_rate"] for f in files)], duration
 
 
 def fallback(phase, x, units, benchmark):
@@ -83,7 +83,8 @@ def fit(rows):
     y = [math.log(r["seconds"] / r["units"]) for r in rows]
     # Identical inputs have no possible tree split.
     if all(v == x[0] for v in x):
-        return fmean(y), json.dumps(fmean(y)).encode()
+        mean = fmean(y)
+        return mean, json.dumps(mean).encode()
     model = CatBoostRegressor(
         iterations=120,
         depth=5,

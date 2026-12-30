@@ -202,7 +202,7 @@ class Fleet:
             )
         return device, dict(last_contact=contact, expires=expires)
 
-    async def refresh(self, request, context):
+    async def refresh(self, _request, context):
         return await self.authenticate(context, refresh=True)
 
     async def probe(self, device: str, kind: str, **params):
@@ -236,7 +236,7 @@ class Fleet:
         response = self.queue.heartbeat(device, beat)
         if stop and not stop.done():
             stop.set_result(beat.offline)
-        for kind, report in (("ls", beat.ls), ("check", beat.check)):
+        for kind, report in (("ls", beat.ls), ("check", beat.check), ("mapping", beat.mapping)):
             if report:
                 pending = self.probes.get((device, kind, report.id))
                 if pending and not pending[1].done():

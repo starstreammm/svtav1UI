@@ -18,6 +18,7 @@ from .models import DeviceSettings, SystemSettings, TranscodeSettings, Translato
 from .probe import probe
 
 OFFLINE = 12
+INPUT_CHECK_BYTES = 3 * 1024 * 1024
 # A distinct persisted pause mode until the operator saves the first configuration.
 SETUP_PENDING = 3
 
@@ -42,11 +43,16 @@ def input_checksums(paths, stopped):
         if not path.is_file():
             raise OSError(f"Not a regular file: {path}")
         digest = hashlib.sha256()
-        with path.open("rb") as stream:
-            while chunk := stream.read(1024 * 1024):
+        remaining = INPUT_CHECK_BYTES
+        with path.open("rb", buffering=0) as stream:
+            while remaining:
                 if stopped.is_set():
                     return
+                chunk = stream.read(min(remaining, 1024 * 1024))
+                if not chunk:
+                    break
                 digest.update(chunk)
+                remaining -= len(chunk)
         checksums.append(digest.hexdigest())
     return checksums
 
@@ -70,6 +76,8 @@ class Queue:
         self.db = database(debug=debug)
         self.estimator = Estimator(self.db)
         self.background = {}
+        self.metrics = {}
+        self.llm_batches = set()
         self.detached = set()
         self.checks = {}
         self.recheck = set()
@@ -216,9 +224,12 @@ class Queue:
                     (self.translator.model_dump_json(),),
                 )
             for row in self.rows("waiting"):
-                eta, plans = scheduler.estimates(
-                    json.loads(row["payload"]), pool, self.estimator, self.translator
-                )
+                task = json.loads(row["payload"])
+                if task["type"].startswith("whisper_video"):
+                    # Also split combined jobs queued or recovered from an older manager.
+                    self.enqueue_pair(task, False, row["uid"])
+                    continue
+                eta, plans = scheduler.estimates(task, pool, self.estimator, self.translator)
                 self.db.execute(
                     f"UPDATE {waiting_table(row['type'])} SET eta=?,estimates=? WHERE uid=?",
                     (eta, plans, row["uid"]),
@@ -226,7 +237,40 @@ class Queue:
 
     def submit(self, task, priority=False, update=None):
         with self.db:
+            if task["type"].startswith("whisper_video"):
+                return self.enqueue_pair(task, priority, update)
             return self.enqueue(task, priority, update)
+
+    def enqueue_pair(self, task, priority, update):
+        """Queue both readers atomically. Only translation depends on the SRT."""
+        recognition = dict(
+            task,
+            type="whisper_llm" if task["args"]["tran"] else "whisper",
+            transcode_worker_id=None,
+        )
+        uid = self.enqueue(recognition, priority, update)
+        video = dict(
+            task,
+            type="video",
+            whisper_worker_id=None,
+            llm_worker_id=None,
+            args=dict(task["args"], subtitle=None, tran=None, tran_inmediate=False),
+        )
+        # Re-submitting a combined edit must not enqueue a duplicate MP4.
+        sibling = None
+        if update is not None:
+            sibling = self.db.execute(
+                "SELECT uid FROM waiting_media WHERE parent_uid=? AND type='video'", (uid,)
+            ).fetchone()
+            if self.db.execute(
+                "SELECT 1 FROM jobs WHERE parent_uid=? AND kind='video'", (uid,)
+            ).fetchone():
+                raise ValueError("The linked video has already started. Edit only the subtitles.")
+        if sibling:
+            self.enqueue(video, priority, sibling["uid"])
+        else:
+            self.enqueue(video, parent_uid=uid)
+        return uid
 
     def enqueue(self, task, priority=False, update=None, *, parent_uid=None):
         task_type = task["type"]
@@ -236,8 +280,15 @@ class Queue:
             if not (self.debug and "input_bytes" in task):
                 task["input_bytes"] = Path(task["input"]).stat().st_size
         eta, plans = scheduler.estimates(task, self.pool(), self.estimator, self.translator)
-        payload = json.dumps(task)
-        if priority:
+        if task_type == "video" and parent_uid is not None:
+            # Insert immediately after recognition, including for priority jobs and edits.
+            order, priority = self.db.execute(
+                """SELECT (w.sort + COALESCE(
+                       (SELECT MIN(sort) FROM waiting_media WHERE sort > w.sort), w.sort + 2048
+                   )) / 2, w.priority FROM waiting_media w WHERE w.uid=?""",
+                (parent_uid,),
+            ).fetchone()
+        elif priority:
             order = self.db.execute("SELECT COALESCE(MIN(sort),1024)-1024 FROM waiting").fetchone()[
                 0
             ]
@@ -247,13 +298,16 @@ class Queue:
             row = self.db.execute(f"SELECT * FROM {table} WHERE uid=?", (update,)).fetchone()
             if not row or (task_type == "photo") != (row["type"] == "photo"):
                 raise ValueError("Task is no longer waiting or its type changed")
-            if task_type != "photo" and sources(task) != sources(json.loads(row["payload"])):
+            previous = json.loads(row["payload"])
+            if task_type != "photo" and sources(task) != sources(previous):
                 raise ValueError("Cannot change input files")
+            if task_type.startswith("whisper") and "_delete_inputs" in previous:
+                task["_delete_inputs"] = previous["_delete_inputs"]
             self.db.execute(
                 f"""UPDATE {table} SET type=?,payload=?,sort=?,priority=?,eta=?,estimates=? WHERE uid=?""",
                 (
                     task_type,
-                    payload,
+                    json.dumps(task),
                     order if priority else row["sort"],
                     priority or row["priority"],
                     eta,
@@ -267,7 +321,7 @@ class Queue:
         self.db.execute(
             f"""INSERT INTO {table}(uid,type,payload,sort,priority,eta,estimates,parent_uid)
                 VALUES(?,?,?,?,?,?,?,?)""",
-            (uid, task_type, payload, order, priority, eta, plans, parent_uid),
+            (uid, task_type, json.dumps(task), order, priority, eta, plans, parent_uid),
         )
         return uid
 
@@ -278,7 +332,11 @@ class Queue:
         if device not in pool or not pool[device]["available"]:
             return None
         for row, assigned, plan, start, _ in scheduler.placements(
-            pool, self.rows("waiting"), self.rows("running"), self.rows("failed")
+            pool,
+            self.rows("waiting"),
+            self.rows("running"),
+            self.rows("failed"),
+            self.llm_batches,
         ):
             if assigned == device and not start:
                 break
@@ -289,7 +347,7 @@ class Queue:
         worker = pool[device]
         table = waiting_table(row["type"])
         assignment = None
-        if "config" in worker and "base_url" not in worker["config"]:
+        if worker["local"]:
             config = DeviceSettings.model_validate(worker["config"])
             if not worker["accelerated"]:
                 config.whisper_device = "cpu"
@@ -321,6 +379,7 @@ class Queue:
         return self.db.execute("SELECT * FROM jobs WHERE lease=?", (lease,)).fetchone()
 
     def assignment(self, task, kind, lease, config):
+        task.pop("_delete_inputs", None)
         staged = staging(lease, outputs(kind, task))
         if kind == "llm":
             task["input"] = config.translate(task["input"])
@@ -432,13 +491,18 @@ class Queue:
                 self.finalize(row, report=report)
             else:
                 eta = self.estimator.remaining(row, report)
+                self.metrics[report.lease] = report.metrics
                 with self.db:
                     self.db.execute(
                         "UPDATE jobs SET progress=?,detail=?,phase=?,eta=? WHERE lease=?",
                         (report.progress, report.detail, report.phase, eta, report.lease),
                     )
         reply = dict(
-            cancel=cancel, recheck=device in self.recheck, job=None, suspend=record["paused"] == 2
+            cancel=cancel,
+            recheck=device in self.recheck,
+            job=None,
+            suspend=record["paused"] == 2,
+            keep_llm=device in self.llm_batches,
         )
         if cancel:
             return reply
@@ -454,11 +518,18 @@ class Queue:
         if record["paused"]:
             if missing:
                 self.recover(missing)
+            self.llm_batches.discard(device)
+            reply["keep_llm"] = False
             return reply
         if missing and beat.inventory:
             self.recover(missing)
             return reply
         row = missing or self.claim(device)
+        if row and row["kind"] == "llm":
+            self.llm_batches.add(device)
+        elif row or not any(r["kind"] == "llm" for r in running.values()):
+            self.llm_batches.discard(device)
+        reply["keep_llm"] = device in self.llm_batches
         if row and row["phase"] == "checking":
             self.check_inputs(row, beat, reply)
         elif row:
@@ -487,6 +558,7 @@ class Queue:
                 raise ValueError("Unknown worker")
 
     def disconnect(self, device):
+        self.llm_batches.discard(device)
         for row in self.rows("running"):
             if row["device"] == device:
                 task = self.background.get(row["lease"])
@@ -564,6 +636,7 @@ class Queue:
                 self.cleanup_pending.add(path)
 
     def forget(self, row):
+        self.metrics.pop(row["lease"], None)
         for phase in json.loads(row["estimate"]):
             self.estimator.live.pop((row["lease"], phase), None)
 
@@ -614,16 +687,6 @@ class Queue:
                     if kind == "video" and metadata.codec != "av1":
                         raise ValueError("Worker returned a non-AV1 video")
                     info.append(metadata.model_dump(mode="json") | {"path": str(dest)})
-            # A matching subtitle task can arrive while video encoding or probing is in flight.
-            if kind == "video":
-                keys = scheduler.dependency_keys(task)
-                while keys.intersection(
-                    scheduler.dependencies(
-                        self.rows("waiting") + self.rows("running") + self.rows("failed")
-                    )
-                ):
-                    self.progress(lease, 100, "Waiting for subtitles")
-                    await asyncio.sleep(1)
             for temp, dest in zip(staged, destinations):
                 if settings["overwrite"]:
                     os.replace(temp, dest)
@@ -656,20 +719,11 @@ class Queue:
                     (json.dumps(result), result["finished_time"], lease),
                 )
                 args = task["args"]
-                if kind == "whisper" and "video" in row["type"]:
-                    self.enqueue(
-                        dict(
-                            task,
-                            type="video",
-                            args=dict(args, subtitle=None, tran=None, tran_inmediate=False),
-                        ),
-                        True,
-                        parent_uid=row["uid"],
-                    )
                 if kind == "whisper" and args["tran"]:
                     self.enqueue(
                         dict(
                             type="llm",
+                            worker_id=task.get("llm_worker_id"),
                             input=str(destinations[0]),
                             output=str(Path(task["output"]).with_suffix(f".{args['tran']}.srt")),
                             args=dict(original=args["subtitle"], destination=args["tran"]),
@@ -686,6 +740,15 @@ class Queue:
                     )
                 else:
                     self.estimator.record(row["device"], plan[kind], seconds)
+                # A video can hand off cleanup after the final heartbeat but
+                # before this publication coroutine gets to run.
+                if kind == "whisper":
+                    task = json.loads(
+                        self.db.execute(
+                            "SELECT payload FROM jobs WHERE uid=?", (row["uid"],)
+                        ).fetchone()[0]
+                    )
+                deletions = self.source_cleanup(kind, task)
             self.forget(row)
         except asyncio.CancelledError:
             self.recover(row)
@@ -698,18 +761,43 @@ class Queue:
             (p.get("family"), p.get("provider")) in self.estimator.models for p in plan.values()
         ):
             self.refresh()
-        if kind in ("video", "photo") and settings["delete_source"]:
-            for path in sources(task):
-                if any(
-                    path in sources(json.loads(other["payload"]))
-                    for state in ("waiting", "running")
-                    for other in self.rows(state)
-                ):
+        for path in deletions:
+            try:
+                path.unlink()
+            except OSError:
+                logging.exception("Could not delete source %s", path)
+
+    def source_cleanup(self, kind, task):
+        """Pass a successful encode's deletion request to any remaining Whisper readers."""
+        if kind in ("video", "photo") and task["settings"]["delete_source"]:
+            requested = set(input_paths(task))
+        elif kind == "whisper":
+            requested = set(task.get("_delete_inputs", ())).intersection(input_paths(task))
+        else:
+            return []
+        if not requested:
+            return []
+        ready = requested.copy()
+        for state in ("waiting", "running", "failed"):
+            for row in self.rows(state):
+                whisper = scheduler.stage(row["type"]) == "whisper"
+                if state == "failed" and not whisper:
                     continue
-                try:
-                    path.unlink()
-                except OSError:
-                    logging.exception("Could not delete source %s", path)
+                reader = json.loads(row["payload"])
+                shared = requested.intersection(input_paths(reader))
+                if not shared:
+                    continue
+                ready.difference_update(shared)
+                if whisper and state != "failed":
+                    # Persist the handoff with the lease/queue transition, not in user history.
+                    shared.update(reader.get("_delete_inputs", ()))
+                    reader["_delete_inputs"] = sorted(shared)
+                    table = "waiting_media" if state == "waiting" else "jobs"
+                    self.db.execute(
+                        f"UPDATE {table} SET payload=? WHERE uid=?",
+                        (json.dumps(reader), row["uid"]),
+                    )
+        return [Path(path) for path in ready]
 
     async def maintain(self):
         while True:

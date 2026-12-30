@@ -1,18 +1,23 @@
-import { Box, Stack, Tooltip, Typography, Switch } from "@mui/material";
+import { Box, Stack, Tooltip, Typography } from "@mui/material";
 import AdjustRoundedIcon from "@mui/icons-material/AdjustRounded";
 
 import { useFunctionHealth } from "~/hooks/health";
-import { SettingItemFrame, SettingSection, SettingTitleFrame } from "~/routes/settings/components/frame";
+import {
+    SettingSwitch,
+    SettingSection,
+    SettingsStatus,
+    SettingTitleFrame,
+} from "~/components/settings/frame";
 import { islandGap } from "~/theme";
-import { SettingSlider } from "~/routes/settings/components/slider";
-import { useSettings } from "./function";
+import { SettingSlider } from "~/components/settings/slider";
+import { useSettings } from "~/hooks/settings";
 import { defaultWhisperConfig } from "./default";
 
 export default function WhisperSettingPage() {
     const { config, update, isError } = useSettings("translator");
     const { whisper } = useFunctionHealth();
     if (!config) {
-        return <Typography>{isError ? "Translator settings unavailable." : "Loading settings…"}</Typography>;
+        return <SettingsStatus name="Translator" isError={isError} />;
     }
 
     return (
@@ -26,153 +31,99 @@ export default function WhisperSettingPage() {
                 </Tooltip>
             </SettingTitleFrame>
             <SettingSection>
-                <SettingItemFrame title="Temperature" desc="The temperature for voice activity detection.">
-                    <SettingSlider
-                        value={config.voice_temperature}
-                        onChange={(v) => {
-                            update({ ...config, voice_temperature: v });
-                        }}
-                        min={0.0}
-                        max={1.0}
-                        step={0.01}
-                        field={true}
-                    />
-                </SettingItemFrame>
-                <SettingItemFrame
+                <SettingSlider
+                    title="Temperature"
+                    desc="The temperature for voice activity detection."
+                    value={config.voice_temperature}
+                    onChange={(voice_temperature) => update({ ...config, voice_temperature })}
+                    min={0.0}
+                    max={1.0}
+                    step={0.01}
+                />
+                <SettingSlider
                     title="Max Length of Segment"
                     desc="The maximum length of each audio segment (in Characters)."
-                >
-                    <SettingSlider
-                        value={config.max_length_segment}
-                        onChange={(v) => {
-                            update({ ...config, max_length_segment: v });
-                        }}
-                        min={10}
-                        max={100}
-                        step={1}
-                        field={true}
-                    />
-                </SettingItemFrame>
-                <SettingItemFrame
+                    value={config.max_length_segment}
+                    onChange={(max_length_segment) => update({ ...config, max_length_segment })}
+                    min={10}
+                    max={100}
+                />
+                <SettingSlider
                     title="No Speech Threshold"
                     desc="The threshold for detecting no speech in an audio segment."
-                >
-                    <SettingSlider
-                        value={config.no_speech_threshold}
-                        onChange={(v) => {
-                            update({ ...config, no_speech_threshold: v });
-                        }}
-                        min={0.0}
-                        max={1.0}
-                        step={0.01}
-                        field={true}
-                    />
-                </SettingItemFrame>
-                <SettingItemFrame
+                    value={config.no_speech_threshold}
+                    onChange={(no_speech_threshold) => update({ ...config, no_speech_threshold })}
+                    min={0.0}
+                    max={1.0}
+                    step={0.01}
+                />
+                <SettingSlider
                     title="Entropy Threshold"
                     desc="The threshold for entropy in an audio segment."
-                >
-                    <SettingSlider
-                        value={config.entropy_thold}
-                        onChange={(v) => {
-                            update({ ...config, entropy_thold: v });
-                        }}
-                        min={0.0}
-                        max={8.0}
-                        step={0.1}
-                        field={true}
-                    />
-                </SettingItemFrame>
-                <SettingItemFrame
+                    value={config.entropy_thold}
+                    onChange={(entropy_thold) => update({ ...config, entropy_thold })}
+                    min={0.0}
+                    max={8.0}
+                    step={0.1}
+                />
+                <SettingSlider
                     title="Log Probability Threshold"
                     desc="The threshold for log probability in an audio segment."
-                >
-                    <SettingSlider
-                        value={config.logprob_thold}
-                        onChange={(v) => {
-                            update({ ...config, logprob_thold: v });
-                        }}
-                        min={-8.0}
-                        max={0.0}
-                        step={0.1}
-                        field={true}
-                    />
-                </SettingItemFrame>
-                <SettingItemFrame title="Max Context" desc="The maximum context length for the model.">
-                    <SettingSlider
-                        value={config.max_context}
-                        onChange={(v) => {
-                            update({ ...config, max_context: v });
-                        }}
-                        min={-1}
-                        max={5120}
-                        step={1}
-                        field={true}
-                    />
-                </SettingItemFrame>
-                <SettingItemFrame
+                    value={config.logprob_thold}
+                    onChange={(logprob_thold) => update({ ...config, logprob_thold })}
+                    min={-8.0}
+                    max={0.0}
+                    step={0.1}
+                />
+                <SettingSlider
+                    title="Max Context"
+                    desc="The maximum context length for the model."
+                    value={config.max_context}
+                    onChange={(max_context) => update({ ...config, max_context })}
+                    min={-1}
+                    max={5120}
+                />
+                <SettingSwitch
                     title="Suppress NST"
                     desc="Enable or disable suppression of non-speech tokens."
-                >
-                    <Switch
-                        checked={config.suppress_nst}
-                        onChange={(e) => {
-                            update({ ...config, suppress_nst: e.target.checked });
-                        }}
-                    />
-                </SettingItemFrame>
-                <SettingItemFrame title="No Fallback" desc="Enable or disable fallback to other models.">
-                    <Switch
-                        checked={config.no_fallback}
-                        onChange={(e) => {
-                            update({ ...config, no_fallback: e.target.checked });
-                        }}
-                    />
-                </SettingItemFrame>
+                    checked={config.suppress_nst}
+                    onChange={(suppress_nst) => update({ ...config, suppress_nst })}
+                />
+                <SettingSwitch
+                    title="No Fallback"
+                    desc="Enable or disable fallback to other models."
+                    checked={config.no_fallback}
+                    onChange={(no_fallback) => update({ ...config, no_fallback })}
+                />
             </SettingSection>
             <SettingSection title="Voice Activity Detection (VAD)">
-                <SettingItemFrame
+                <SettingSlider
                     title="Voice Speech Duration (s)"
                     desc="The maximum duration of speech segments to be considered as a single voice segment."
-                >
-                    <SettingSlider
-                        value={config.voice_speech_duration}
-                        onChange={(v) => {
-                            update({ ...config, voice_speech_duration: v });
-                        }}
-                        min={0}
-                        max={300}
-                        step={1}
-                        field={true}
-                    />
-                </SettingItemFrame>
-                <SettingItemFrame
+                    value={config.voice_speech_duration}
+                    onChange={(voice_speech_duration) => update({ ...config, voice_speech_duration })}
+                    min={0}
+                    max={300}
+                />
+                <SettingSlider
                     title="Voice Minimum Silence Duration (ms)"
                     desc="The minimum duration of silence to be considered as a single voice segment."
-                >
-                    <SettingSlider
-                        value={config.voice_minimum_silence_duration}
-                        onChange={(v) => {
-                            update({ ...config, voice_minimum_silence_duration: v });
-                        }}
-                        min={0}
-                        max={1000}
-                        step={1}
-                        field={true}
-                    />
-                </SettingItemFrame>
-                <SettingItemFrame title="Voice Threshold" desc="The threshold for voice activity detection.">
-                    <SettingSlider
-                        value={config.voice_threshold}
-                        onChange={(v) => {
-                            update({ ...config, voice_threshold: v });
-                        }}
-                        min={0.0}
-                        max={1.0}
-                        step={0.01}
-                        field={true}
-                    />
-                </SettingItemFrame>
+                    value={config.voice_minimum_silence_duration}
+                    onChange={(voice_minimum_silence_duration) =>
+                        update({ ...config, voice_minimum_silence_duration })
+                    }
+                    min={0}
+                    max={1000}
+                />
+                <SettingSlider
+                    title="Voice Threshold"
+                    desc="The threshold for voice activity detection."
+                    value={config.voice_threshold}
+                    onChange={(voice_threshold) => update({ ...config, voice_threshold })}
+                    min={0.0}
+                    max={1.0}
+                    step={0.01}
+                />
             </SettingSection>
         </Stack>
     );

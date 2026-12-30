@@ -64,7 +64,10 @@ export function useOutputDirectory(purpose: Output, initial?: string) {
     };
 }
 
-type Field = { purpose: "model"; device: Device; allowFolder?: boolean } | { purpose: Output };
+type Field =
+    | { purpose: "model"; device: Device; allowFolder?: boolean }
+    | { purpose: "prefix"; device?: Device }
+    | { purpose: Output };
 
 export function PathField(
     props: Field & {
@@ -75,33 +78,34 @@ export function PathField(
 ) {
     const [open, setOpen] = useState(false);
     const { label, value, onChange } = props;
-    const model = props.purpose === "model";
+    const editable = props.purpose === "model" || props.purpose === "prefix";
     const browse = () => setOpen(true);
 
     return (
         <>
             <TextField
                 fullWidth
+                size={props.purpose === "prefix" ? "small" : "medium"}
                 autoComplete="off"
                 label={label}
                 value={value}
-                helperText={!model && !value ? "Choose an output folder." : undefined}
-                onChange={model ? (event) => onChange(event.target.value) : undefined}
-                onClick={model ? undefined : browse}
+                helperText={!editable && !value ? "Choose an output folder." : undefined}
+                onChange={editable ? (event) => onChange(event.target.value) : undefined}
+                onClick={editable ? undefined : browse}
                 onKeyDown={(event) => {
-                    if (!model && (event.key === "Enter" || event.key === " ")) {
+                    if (!editable && (event.key === "Enter" || event.key === " ")) {
                         event.preventDefault();
                         browse();
                     }
                 }}
                 slotProps={{
                     input: {
-                        readOnly: !model,
+                        readOnly: !editable,
                         endAdornment: (
                             <InputAdornment position="end">
                                 <IconButton
                                     aria-label={"Browse " + label}
-                                    disabled={model && !props.device.online}
+                                    disabled={editable && props.device?.online === false}
                                     onClick={browse}
                                 >
                                     <Folder />
@@ -124,15 +128,19 @@ type DialogProps = {
 
 export default function PathDialog(props: DialogProps) {
     const { label, purpose, onSelect, onClose } = props;
-    const device = props.purpose === "model" ? props.device : null;
+    const device = props.purpose === "model" || props.purpose === "prefix" ? props.device : null;
     const deviceId = device?.id ?? "manager";
+    const windows = device?.inventory.os.toLowerCase().includes("windows");
     const output = purpose === "output" || purpose === "multi-output";
     const filter = props.purpose === "input" ? props.filter : device ? "model" : "";
     const [folder, setFolder] = useState<string | null>(() => {
         if (props.purpose === "input" || props.purpose === "model") return null;
+        if (props.purpose === "prefix") {
+            const value = windows ? "/" + props.value.replaceAll("\\", "/") : props.value;
+            return value.startsWith("/") ? value.replace(/\/+$/, "") || "/" : "/";
+        }
         return props.value.replace(/\/+$/, "") || "/";
     });
-    const windows = device?.inventory.os.toLowerCase().includes("windows");
     const modelPath = props.purpose === "model" ? props.value : "";
     const [listing, setListing] = useState<ApiPath | null>(null);
     const [failed, setFailed] = useState(false);
@@ -145,6 +153,7 @@ export default function PathDialog(props: DialogProps) {
         const { signal } = controller;
         async function load() {
             if (folder === null) {
+                if (purpose === "prefix") return;
                 const saved = await lastDirectory(purpose, deviceId, signal);
                 const current = windows ? "/" + modelPath.replaceAll("\\", "/") : modelPath;
                 const parent = current.startsWith("/")
@@ -160,7 +169,7 @@ export default function PathDialog(props: DialogProps) {
                     signal,
                 })
                 .json<ApiPath>();
-            if (!signal.aborted) setListing(data);
+            if (!signal.aborted) setListing(purpose === "prefix" ? { ...data, file: [] } : data);
         }
         load().catch((error) => {
             if (signal.aborted) return;
@@ -183,10 +192,17 @@ export default function PathDialog(props: DialogProps) {
     const parts = path.split("/").filter(Boolean);
     const parent = path.slice(0, path.lastIndexOf("/")) || "/";
     const canChoose =
-        props.purpose === "model" ? props.allowFolder && path !== "/" && !/^\/[A-Za-z]:$/.test(path) : true;
+        props.purpose === "model"
+            ? props.allowFolder && path !== "/" && !/^\/[A-Za-z]:$/.test(path)
+            : !(windows && path === "/");
 
     const choose = async (file?: string) => {
         if (!listing) return;
+        if (purpose === "prefix") {
+            onClose();
+            onSelect(windows ? prefix.slice(1) : prefix);
+            return;
+        }
         setBusy(true);
         try {
             await api.put("path/last", { searchParams: { purpose, device: deviceId }, json: path });
@@ -322,7 +338,9 @@ export default function PathDialog(props: DialogProps) {
                     ))}
                     {listing && !listing.dir.length && !listing.file.length && (
                         <Typography color="text.secondary">
-                            {output ? "No subfolders." : "No folders or matching files."}
+                            {output || purpose === "prefix"
+                                ? "No subfolders."
+                                : "No folders or matching files."}
                         </Typography>
                     )}
                 </List>

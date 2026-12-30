@@ -1,10 +1,11 @@
 use crate::Monitor;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
-use std::{path::Path, process::Stdio};
+use std::{collections::HashMap, path::Path, process::Stdio};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::Command,
+    sync::{mpsc, oneshot},
 };
 
 fn text<'a>(data: &'a Value, key: &str) -> Result<&'a str> {
@@ -74,7 +75,8 @@ async fn run(cmd: &mut Command, monitor: &Monitor, duration: f64) -> Result<()> 
     let mut stderr = BufReader::new(child.stderr.take().unwrap()).lines();
     let (mut out, mut err) = (true, true);
     let mut tail = String::new();
-    let (mut fps, mut speed, mut bitrate) = (String::new(), String::new(), String::new());
+    let mut metrics = HashMap::new();
+    let mut progress = 0.0_f64;
     while out || err {
         tokio::select! {
             changed = suspend.changed() => {
@@ -87,17 +89,29 @@ async fn run(cmd: &mut Command, monitor: &Monitor, duration: f64) -> Result<()> 
             }
             line = stdout.next_line(), if out => {
                 let Some(line) = line? else {out=false;continue};
-                if let Some((key,value))=line.split_once('=') {
+                if duration <= 0. {
+                    continue;
+                }
+                if let Some((key, value)) = line.split_once('=') {
+                    let value = value.trim();
                     match key {
-                        "fps" => fps=value.into(),
-                        "speed" => speed=value.into(),
-                        "bitrate" => bitrate=value.into(),
-                        "out_time_us" if duration>0. => {
-                            if let Ok(us)=value.parse::<f64>() {
-                                monitor.update(100. * us / 1e6 / duration, format!("{fps} fps · {speed} · {bitrate}"));
+                        "frame" | "fps" | "stream_0_0_q" | "bitrate" | "total_size"
+                        | "dup_frames" | "drop_frames" | "speed" => {
+                            if value != "N/A" && !value.is_empty() && value.len() <= 64 {
+                                metrics.insert(key.to_owned(), value.to_owned());
                             }
                         }
-                        _=>{}
+                        "out_time_us" => {
+                            if let Ok(us) = value.parse::<f64>() {
+                                progress = (100. * us / 1e6 / duration).clamp(0., 100.);
+                            }
+                        }
+                        "progress" => monitor.report.send_modify(|r| {
+                            r.progress = progress;
+                            r.detail = if r.phase == "audio" { "Extracting audio" } else { "Encoding video" }.into();
+                            r.metrics = std::mem::take(&mut metrics);
+                        }),
+                        _ => {}
                     }
                 }
             }
@@ -178,6 +192,8 @@ async fn video(job: &Value, monitor: &Monitor, target: &str, whisper: bool) -> R
         monitor.report.send_modify(|r| {
             r.audio_seconds = r.elapsed();
             r.phase = "whisper".into();
+            r.detail = "Transcribing audio".into();
+            r.metrics.clear();
             r.started = tokio::time::Instant::now();
             r.progress = 0.;
         });
@@ -294,6 +310,29 @@ async fn transcribe(job: &Value, monitor: &Monitor, audio: &Path, target: &str) 
 // permit inside the closure until the model has been unloaded, even on reconnect.
 static EXECUTION: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
+type Translation = (Value, Monitor, oneshot::Sender<Result<()>>);
+pub type Batch = mpsc::Sender<Translation>;
+
+pub fn start_batch() -> Batch {
+    let (sender, mut tasks) = mpsc::channel::<Translation>(1);
+    // Keep the opaque native handle on a single blocking thread. Closing the
+    // channel drops the model before releasing the worker back to media.
+    tokio::task::spawn_blocking(move || {
+        let _exclusive = EXECUTION.blocking_write();
+        let mut model = None;
+        while let Some((job, monitor, reply)) = tasks.blocking_recv() {
+            let result = svt_inference::translate(
+                &mut model,
+                &job,
+                &monitor.cancelled,
+                |percent, detail| monitor.update(percent, detail),
+            );
+            let _ = reply.send(result);
+        }
+    });
+    sender
+}
+
 pub async fn execute(job: Value, monitor: &Monitor) -> Result<()> {
     let targets = job["targets"].as_array().context("Missing output paths")?;
     let target = targets
@@ -301,11 +340,7 @@ pub async fn execute(job: Value, monitor: &Monitor) -> Result<()> {
         .and_then(Value::as_str)
         .context("Missing output")?;
     let kind = text(&job, "kind")?;
-    let _media = if kind == "llm" {
-        None
-    } else {
-        Some(EXECUTION.read().await)
-    };
+    let _media = EXECUTION.read().await;
     match kind {
         "video" | "whisper" => video(&job, monitor, target, kind == "whisper").await,
         "photo" => {
@@ -347,17 +382,6 @@ pub async fn execute(job: Value, monitor: &Monitor) -> Result<()> {
                 .report
                 .send_modify(|r| r.photo_seconds = photo_seconds);
             Ok(())
-        }
-        "llm" => {
-            let exclusive = EXECUTION.write().await;
-            let monitor = monitor.clone();
-            tokio::task::spawn_blocking(move || {
-                let _exclusive = exclusive;
-                svt_inference::translate(&job, &monitor.cancelled, |percent, detail| {
-                    monitor.update(percent, detail)
-                })
-            })
-            .await?
         }
         other => bail!("Unknown task {other}"),
     }

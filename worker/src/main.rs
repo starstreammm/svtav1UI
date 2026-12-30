@@ -1,6 +1,8 @@
 mod device;
 mod identity;
 mod media;
+#[cfg(any(target_os = "macos", windows))]
+mod shared_path;
 mod suspend;
 
 use anyhow::{bail, Context, Result};
@@ -20,7 +22,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::watch,
+    sync::{oneshot, watch},
     time::{self, Instant},
 };
 use tonic::{Code, Status};
@@ -50,6 +52,8 @@ struct Report {
     paused: Option<Instant>,
     progress: f64,
     detail: String,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    metrics: HashMap<String, String>,
     state: &'static str,
 }
 
@@ -86,7 +90,7 @@ impl Monitor {
 struct Running {
     report: watch::Receiver<Report>,
     suspend: watch::Sender<bool>,
-    targets: Vec<String>,
+    targets: oneshot::Receiver<Vec<String>>,
     task: tokio::task::JoinHandle<()>,
     cancelled: Arc<AtomicBool>,
 }
@@ -97,10 +101,13 @@ impl Running {
         if self.report.borrow().phase != "llm" {
             self.task.abort();
         }
-        // Blocking inference must unwind and unload before another assignment.
+        // Wait for blocking inference to finish before removing its staging files.
         let _ = (&mut self.task).await;
+        let Ok(targets) = self.targets.try_recv() else {
+            return; // Cancelled or failed before opening any targets.
+        };
         let prefix = format!(".svt-{}-", self.report.borrow().lease);
-        for target in &self.targets {
+        for target in &targets {
             let name = std::path::Path::new(target)
                 .file_name()
                 .and_then(|n| n.to_str());
@@ -129,15 +136,10 @@ async fn stop_jobs(jobs: &mut HashMap<String, Running>) {
     }
 }
 
-fn launch(lease: String, job: Value) -> Running {
+fn launch(lease: String, job: Value, batch: Option<media::Batch>) -> Running {
     let (suspend, control) = watch::channel(false);
     let kind = job["kind"].as_str().unwrap_or_default();
-    let targets = job["targets"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str().map(String::from))
-        .collect();
+    let (cleanup, targets) = oneshot::channel();
     let (tx, report) = watch::channel(Report {
         phase: if kind == "whisper" { "audio" } else { kind }.into(),
         seconds: 0.,
@@ -149,6 +151,7 @@ fn launch(lease: String, job: Value) -> Running {
         state: "running",
         progress: 0.,
         detail: "Starting".into(),
+        metrics: HashMap::new(),
     });
     let cancelled = Arc::new(AtomicBool::new(false));
     let monitor = Monitor {
@@ -157,7 +160,30 @@ fn launch(lease: String, job: Value) -> Running {
         cancelled: cancelled.clone(),
     };
     let task = tokio::spawn(async move {
-        let result = media::execute(job, &monitor).await;
+        let result = async {
+            #[cfg(any(target_os = "macos", windows))]
+            let job = tokio::task::spawn_blocking(move || shared_path::prepare(job)).await??;
+            // Cancellation must remove the exact staging paths used by the encoder.
+            let _ = cleanup.send(
+                job["targets"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect(),
+            );
+            if let Some(batch) = batch {
+                let (reply, result) = oneshot::channel();
+                batch
+                    .send((job, monitor.clone(), reply))
+                    .await
+                    .map_err(|_| anyhow::anyhow!("Translation thread stopped"))?;
+                result.await?
+            } else {
+                media::execute(job, &monitor).await
+            }
+        }
+        .await;
         monitor.report.send_modify(|r| {
             r.seconds = r.elapsed();
             match result {
@@ -193,10 +219,18 @@ struct CheckRequest {
 }
 
 #[derive(Deserialize)]
+struct MappingRequest {
+    id: String,
+    paths: Vec<std::path::PathBuf>,
+}
+
+#[derive(Deserialize)]
 struct InputRequest {
     lease: String,
     paths: Vec<String>,
 }
+
+const INPUT_CHECK_BYTES: u64 = 3 * 1024 * 1024;
 
 struct InputCheck {
     lease: String,
@@ -211,11 +245,19 @@ impl InputCheck {
         tokio::task::spawn_blocking(move || {
             let mut buffer = vec![0; 1024 * 1024];
             let mut hashes = Vec::with_capacity(request.paths.len());
+            #[cfg(any(target_os = "macos", windows))]
+            let mut resolver = shared_path::Resolver::default();
             for path in request.paths {
                 if tx.is_closed() {
                     return;
                 }
-                match checksum(&path, &mut buffer, &tx) {
+                #[cfg(any(target_os = "macos", windows))]
+                let result = resolver
+                    .input(path.as_ref())
+                    .and_then(|input| checksum(&input, &mut buffer, &tx));
+                #[cfg(not(any(target_os = "macos", windows)))]
+                let result = checksum(path.as_ref(), &mut buffer, &tx);
+                match result {
                     Ok(hash) => hashes.push(hash),
                     Err(error) => {
                         tx.send_replace(Some(
@@ -231,11 +273,15 @@ impl InputCheck {
     }
 }
 
-fn checksum(path: &str, buffer: &mut [u8], tx: &watch::Sender<Option<Value>>) -> Result<String> {
+fn checksum(
+    path: &std::path::Path,
+    buffer: &mut [u8],
+    tx: &watch::Sender<Option<Value>>,
+) -> Result<String> {
     if !std::fs::metadata(path)?.is_file() {
         bail!("Not a regular file");
     }
-    let mut file = File::open(path)?;
+    let mut file = File::open(path)?.take(INPUT_CHECK_BYTES);
     let mut digest = Digest::new(&SHA256);
     while !tx.is_closed() {
         let count = file.read(buffer)?;
@@ -262,7 +308,10 @@ struct Reply {
     suspend: bool,
     #[serde(default)]
     stop: bool,
+    #[serde(default)]
+    keep_llm: bool,
     check: Option<CheckRequest>,
+    mapping: Option<MappingRequest>,
     ls: Option<ListRequest>,
     input_check: Option<InputRequest>,
 }
@@ -273,6 +322,7 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
     let mut last_status = "";
     let mut system = device::system();
     let mut jobs: HashMap<String, Running> = HashMap::new();
+    let mut batch: Option<media::Batch> = None;
     let mut inventory = if paired {
         None // Enrollment already sent the inventory.
     } else {
@@ -283,7 +333,7 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
     let mut checking: Option<InputCheck> = None;
     let mut last_contact = Instant::now();
     let mut withdrawn = false;
-    let mut interval = time::interval(Duration::from_secs(3));
+    let mut interval = time::interval(Duration::from_millis(833));
     interval.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     let stop = shutdown();
     tokio::pin!(stop);
@@ -362,6 +412,7 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
                 client = None;
                 let code = error.downcast_ref::<Status>().map(Status::code);
                 if code == Some(Code::NotFound) {
+                    batch = None;
                     checking = None;
                     probe = None;
                     if let Some(handle) = refresh.take() {
@@ -395,8 +446,9 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
                     last_status = status;
                 }
                 if last_contact.elapsed() > Duration::from_secs(15)
-                    && (!jobs.is_empty() || checking.is_some())
+                    && (!jobs.is_empty() || checking.is_some() || batch.is_some())
                 {
+                    batch = None;
                     withdrawn = true;
                     checking = None;
                     stop_jobs(&mut jobs).await;
@@ -430,7 +482,15 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
         }
         // Slow mounts must not block normal heartbeats or running jobs.
         if probe.is_none() {
-            if let Some(request) = reply.ls {
+            if let Some(request) = reply.mapping {
+                probe = Some(tokio::task::spawn_blocking(move || {
+                    let report = match device::mapping_challenges(&request.paths, &request.id) {
+                        Ok(()) => json!({"id": request.id}),
+                        Err(error) => json!({"id": request.id, "error": format!("{error:#}")}),
+                    };
+                    ("mapping", report)
+                }));
+            } else if let Some(request) = reply.ls {
                 probe = Some(tokio::task::spawn_blocking(move || {
                     let report = match device::list_models(&request.path) {
                         Ok((dir, file)) => json!({"id": request.id, "dir": dir, "file": file}),
@@ -454,7 +514,7 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
             let job = jobs.get_mut(&report.lease).unwrap();
             if reply.cancel.contains(&report.lease) {
                 job.cancelled.store(true, Ordering::Release);
-                // A blocking plugin must return and drop its model before accepting new work.
+                // Wait for native generation to acknowledge cancellation.
                 if report.phase == "llm" && !job.task.is_finished() {
                     continue;
                 }
@@ -470,8 +530,12 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
                 });
             }
         }
+        if !reply.keep_llm || batch.as_ref().is_some_and(|sender| sender.is_closed()) {
+            batch = None;
+        }
         if reply.recheck
             && reply.job.is_none()
+            && batch.is_none()
             && checking.is_none()
             && refresh.is_none()
             && jobs.is_empty()
@@ -482,11 +546,15 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
         }
         if let Some(job) = reply.job {
             let lease = job["lease"].as_str().context("Missing lease")?.to_owned();
-            jobs.entry(lease.clone())
-                .or_insert_with(|| launch(lease, job));
+            jobs.entry(lease.clone()).or_insert_with(|| {
+                let translator = (job["kind"] == "llm")
+                    .then(|| batch.get_or_insert_with(media::start_batch).clone());
+                launch(lease, job, translator)
+            });
         }
     }
     drop(checking);
+    drop(batch);
     if let Some(handle) = refresh {
         handle.abort();
     }

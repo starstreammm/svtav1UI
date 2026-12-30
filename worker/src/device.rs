@@ -1,14 +1,83 @@
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     env,
-    path::{Path, PathBuf},
+    fs::File,
+    io::{self, Read, Write},
+    path::{Component, Path, PathBuf},
 };
 use sysinfo::System;
 use tokio::{
     process::Command,
     time::{timeout, Duration},
 };
+
+pub fn mapping_challenges(paths: &[PathBuf], id: &str) -> Result<()> {
+    let mut files = Vec::new();
+    #[cfg(any(target_os = "macos", windows))]
+    let mut resolver = crate::shared_path::Resolver::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    for path in paths {
+        ensure!(
+            std::time::Instant::now() < deadline,
+            "Mapping check timed out"
+        );
+        let suffix = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(".svt-map-"))
+            .context("Invalid mapping challenge filename")?;
+        ensure!(
+            path.is_absolute()
+                && !path.components().any(|part| part == Component::ParentDir)
+                && suffix.len() == 32
+                && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "Invalid mapping challenge path: {}",
+            path.display()
+        );
+        #[cfg(any(target_os = "macos", windows))]
+        let path = &resolver
+            .target(path)
+            .with_context(|| format!("Cannot resolve {}", path.display()))?;
+        let mut file =
+            File::create_new(path).with_context(|| format!("Cannot create {}", path.display()))?;
+        files.push(tempfile::TempPath::try_from_path(path)?);
+        file.write_all(id.as_bytes())
+            .with_context(|| format!("Cannot write {}", path.display()))?;
+    }
+    // The manager removes verified files. Expire leftovers on wrong mounts or lost replies.
+    let token = id.as_bytes().to_vec();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        tokio::task::spawn_blocking(move || {
+            for mut file in files {
+                file.disable_cleanup(true);
+                if let Err(error) = remove_challenge(&file, &token) {
+                    if error.kind() != io::ErrorKind::NotFound {
+                        eprintln!(
+                            "Cannot remove mapping challenge {}: {error}",
+                            file.display()
+                        );
+                    }
+                }
+            }
+        });
+    });
+    Ok(())
+}
+
+fn remove_challenge(path: &Path, token: &[u8]) -> io::Result<()> {
+    if path.symlink_metadata()?.is_file() {
+        let mut contents = Vec::new();
+        File::open(path)?
+            .take(token.len() as u64 + 1)
+            .read_to_end(&mut contents)?;
+        if contents == token {
+            std::fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
 
 pub fn list_models(path: &str) -> Result<(Vec<String>, Vec<String>)> {
     let mut dirs = Vec::new();

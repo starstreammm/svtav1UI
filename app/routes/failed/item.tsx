@@ -4,7 +4,7 @@ import ReplayRoundedIcon from "@mui/icons-material/ReplayRounded";
 import { useState } from "react";
 import { TaskRow, TaskDialog } from "~/components/task_list";
 import type { ApiFailed } from "~/models/failed";
-import { WaitingDetails } from "~/routes/waiting/details";
+import TaskDetails from "~/components/task_details";
 import VideoInsert from "~/insert/video";
 import ImageInsert from "~/insert/image";
 import LLMInsert from "~/insert/llm";
@@ -69,7 +69,7 @@ export default function FailedItem({
             />
             {details && (
                 <TaskDialog task={task} onClose={() => setDetails(false)}>
-                    <WaitingDetails task={task} />
+                    <TaskDetails task={task} />
                 </TaskDialog>
             )}
         </>

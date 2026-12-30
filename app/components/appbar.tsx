@@ -31,13 +31,12 @@ export default function AppBarComponent() {
         } else if (themeMode === "dark") {
             newMode = preferIsDark ? "light" : "system";
         }
-        setMode(newMode);
         setThemeMode(newMode);
     };
 
     useEffect(() => {
         setMode(themeMode);
-    }, [themeMode]);
+    }, [themeMode, setMode]);
 
     return (
         <>

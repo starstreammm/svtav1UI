@@ -12,7 +12,6 @@ import {
     IconButton,
     ListItemButton,
     Tooltip,
-    Switch,
     Divider,
 } from "@mui/material";
 import ExpandLessRoundedIcon from "@mui/icons-material/ExpandLessRounded";
@@ -34,12 +33,9 @@ import type { VideoResponse } from "../models";
 import { Rotate, Language } from "~/models/const";
 import { useFunctionHealth } from "~/hooks/health";
 import { TaskInfoItemBase } from "~/components/task_info";
+import { SettingItemFrame, SettingSwitch } from "~/components/settings/frame";
 import { NobarOverflow } from "~/components/frame";
-import {
-    RotateSelector,
-    OrgLangSelector,
-    DestLangSelector,
-} from "../../components/select";
+import { RotateSelector, LanguageSelector } from "~/components/select";
 import { defaultStem, RenameActions } from "../rename";
 import OutputTitle, { type OutputDirectory } from "../output_title";
 
@@ -87,16 +83,25 @@ export function SingleOutput({
                     getNames={() =>
                         files.map(({ info }) => {
                             const item = outputRefs.current[info.path];
-                            if (!item) throw new Error(`Output for ${info.path} is not ready.`);
+                            if (!item)
+                                throw new Error(
+                                    `Output for ${info.path} is not ready.`,
+                                );
                             return item.name;
                         })
                     }
                     onRename={(names) =>
                         names.forEach((name, index) => {
-                            outputRefs.current[files[index].info.path]?.setName(name);
+                            outputRefs.current[files[index].info.path]?.setName(
+                                name,
+                            );
                         })
                     }
-                    onReset={() => Object.values(outputRefs.current).forEach((item) => item?.reset())}
+                    onReset={() =>
+                        Object.values(outputRefs.current).forEach((item) =>
+                            item?.reset(),
+                        )
+                    }
                 />
             </OutputTitle>
             <NobarOverflow gap={1}>
@@ -109,12 +114,15 @@ export function SingleOutput({
                         setArgs={(args) =>
                             setFiles((prev) =>
                                 prev.map((item) =>
-                                    item.info === file.info ? { info: item.info, args } : item,
+                                    item.info === file.info
+                                        ? { info: item.info, args }
+                                        : item,
                                 ),
                             )
                         }
                         retryOutput={
-                            retryTask?.input.length === 1 && retryTask.input[0].path === file.info.path
+                            retryTask?.input.length === 1 &&
+                            retryTask.input[0].path === file.info.path
                                 ? retryTask.output
                                 : undefined
                         }
@@ -188,7 +196,9 @@ interface OutputItemRef {
 function formatTimestamp(seconds: number) {
     const hours = Math.floor(seconds / 3600);
     const minutes = Math.floor(seconds / 60) % 60;
-    return [hours, minutes, Math.floor(seconds) % 60].map((part) => String(part).padStart(2, "0")).join(":");
+    return [hours, minutes, Math.floor(seconds) % 60]
+        .map((part) => String(part).padStart(2, "0"))
+        .join(":");
 }
 
 function OutputItem({
@@ -344,6 +354,7 @@ function OutputItem({
                         ]}
                     />
                     <Typography variant="body2" title="High dynamic range">
+                        HDR:{" "}
                         {["yuv420", "yuv420p"].includes(file.args.pix_fmt)
                             ? "False"
                             : "True"}
@@ -376,32 +387,6 @@ function OutputItem({
                     ]}
                 />
             )}
-        </Box>
-    );
-}
-
-function ItemFrame({
-    title,
-    desc = "",
-    children,
-}: {
-    title: string;
-    desc?: string;
-    children: React.ReactNode;
-}) {
-    return (
-        <Box
-            sx={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 3,
-            }}
-        >
-            <Tooltip title={desc}>
-                <Typography variant="body1">{title}</Typography>
-            </Tooltip>
-            {children}
         </Box>
     );
 }
@@ -459,15 +444,16 @@ function OutputEditDialog({
                         p: 3,
                     }}
                 >
-                    <ItemFrame title="Rotate" desc="Rotate the video.">
+                    <SettingItemFrame layout="compact" title="Rotate" desc="Rotate the video.">
                         <RotateSelector
                             value={args.rotate}
                             onChange={(value) =>
                                 setArgs((prev) => ({ ...prev, rotate: value }))
                             }
                         />
-                    </ItemFrame>
-                    <ItemFrame
+                    </SettingItemFrame>
+                    <SettingItemFrame
+                        layout="compact"
                         title="Time Range"
                         desc="Seconds to remove from the start and end of the input video."
                     >
@@ -517,14 +503,16 @@ function OutputEditDialog({
                                 }
                             />
                         </Box>
-                    </ItemFrame>
-                    <ItemFrame
+                    </SettingItemFrame>
+                    <SettingItemFrame
+                        layout="compact"
                         title="Subtitle"
                         desc={
                             subtitleLock ?? "Whether to generate subtitle file."
                         }
                     >
-                        <OrgLangSelector
+                        <LanguageSelector
+                            kind="source"
                             clearOnly={subtitleLock !== null}
                             value={args.subtitle}
                             onChange={(value) =>
@@ -538,12 +526,14 @@ function OutputEditDialog({
                                 }))
                             }
                         />
-                    </ItemFrame>
-                    <ItemFrame
+                    </SettingItemFrame>
+                    <SettingItemFrame
+                        layout="compact"
                         title="Translate Subtitle"
                         desc="Translate the generated subtitle to another language."
                     >
-                        <DestLangSelector
+                        <LanguageSelector
+                            kind="destination"
                             clearOnly={health.auto_translator !== null}
                             org={args.subtitle}
                             value={args.tran}
@@ -551,22 +541,17 @@ function OutputEditDialog({
                                 setArgs((prev) => ({ ...prev, tran: value }))
                             }
                         />
-                    </ItemFrame>
-                    <ItemFrame
+                    </SettingItemFrame>
+                    <SettingSwitch
+                        layout="compact"
                         title="Prioritize translation"
                         desc="Move translation to the front of its queue once Whisper publishes the subtitles."
-                    >
-                        <Switch
-                            disabled={subtitleLock !== null}
-                            checked={args.tran_inmediate ?? false}
-                            onChange={(e) =>
-                                setArgs((prev) => ({
-                                    ...prev,
-                                    tran_inmediate: e.target.checked,
-                                }))
-                            }
-                        />
-                    </ItemFrame>
+                        disabled={subtitleLock !== null}
+                        checked={args.tran_inmediate}
+                        onChange={(tran_inmediate) =>
+                            setArgs((prev) => ({ ...prev, tran_inmediate }))
+                        }
+                    />
                     <Divider />
                     <ListItemButton
                         aria-expanded={advanced}

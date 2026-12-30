@@ -9,7 +9,7 @@ import { isSortable, useSortable } from "@dnd-kit/react/sortable";
 import type { ApiWaiting, LLMWaiting } from "~/models/waiting";
 import useLocalStorage from "~/hooks/storage";
 import { TaskDialog, TaskList, TaskRow } from "~/components/task_list";
-import { WaitingDetails } from "./details";
+import TaskDetails from "~/components/task_details";
 import ImageInsert from "~/insert/image";
 import VideoInsert from "~/insert/video";
 import LLMInsert from "~/insert/llm";
@@ -85,7 +85,7 @@ export function WaitingQueue({ translations }: { translations: boolean }) {
                 ))}
             {details && (
                 <TaskDialog task={details.task} position={details.position} onClose={() => setDetails(null)}>
-                    <WaitingDetails task={details.task} />
+                    <TaskDetails task={details.task} />
                 </TaskDialog>
             )}
             <TaskList

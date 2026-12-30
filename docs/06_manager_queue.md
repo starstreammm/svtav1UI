@@ -11,7 +11,7 @@ The [official manager images](../README.md#official-manager-images) mount privat
 [storage.py](../manager/storage.py) enables foreign keys on each connection. Initialization depends on the database contents:
 
 - **Empty database or debug session:** one `executescript` call starts the transaction, creates the final tables, indexes and view, and seeds the UID counter at zero. Both waiting tables use the same `WAITING_FIELDS` column order for the `UNION ALL` view.
-- **Empty v7 with a v6 file:** the manager attaches v6 read-only and includes the data-only `IMPORT_V6` statements in that same script. The original UID counter replaces zero. New history and dependency fields default to null. A failure rolls back creation and import together.
+- **Empty or missing v7 with a v6 file:** startup stops with instructions to use a new volume or restore v7. The manager never imports or overwrites the old queue.
 - **Populated v7:** no DDL, import, reseeding or schema repair. The manager clears heartbeat freshness and [Queue](../manager/queue.py) recovers interrupted leases. Existing files are never dropped to make startup work.
 
 See [upgrades](13_deployment.md#pairing-and-persistent-state) before changing schema versions.
@@ -21,7 +21,7 @@ See [upgrades](13_deployment.md#pairing-and-persistent-state) before changing sc
 | `waiting_media` | Explicit type, payload, sort and priority, retry/error history, ETA, per-worker plans and optional parent UID. |
 | `waiting_llm` | Separate translation queue with provider routing, estimates and optional parent UID. |
 | `sequence` | Allocates UIDs across both tables. The read-only `waiting` view combines them. |
-| `jobs` | Running lease, immutable assignment, current phase/progress, or failed/completed user history. Worker name and dispatch ETA are snapshots independent of live remaining time. Imported history falls back to the device ID and has no snapshot or parent link. |
+| `jobs` | Running lease, immutable assignment, current phase/progress, or failed/completed user history. Worker name and dispatch ETA are snapshots independent of live remaining time. |
 | `model_history`, `eta_models` | Path-free training observations and persisted global models, independent of user history. See [training arguments and scheduling](14_eta_scheduling.md). |
 | `settings` | System-wide certificate inactivity limit and display prefixes, transcode and translator defaults including private provider configuration, and last selected directories by purpose and device (not directory listings). |
 | `devices`, `device_auth` | Paired worker settings, availability, telemetry, certificates and renewal state. |
@@ -29,20 +29,20 @@ See [upgrades](13_deployment.md#pairing-and-persistent-state) before changing sc
 
 ## What “done” means
 
-| Media type | First lease | After verified SRT publication |
+| Submission | Queued immediately | After verified SRT publication |
 | --- | --- | --- |
 | `video` | Video encode | — |
 | `photo` | AVIF batch | — |
 | `whisper` | Audio → Whisper | No follow-up |
 | `whisper_llm` | Audio → Whisper | Translation |
-| `whisper_video` | Audio → Whisper | Video |
-| `whisper_video_llm` | Audio → Whisper | Independent video and translation |
+| `whisper_video` | Audio → Whisper and video | No follow-up |
+| `whisper_video_llm` | Audio → Whisper and video | Translation |
 
-Both recognition phases run on one worker under one lease. The temporary mono WAV stays local. For a combined job, Whisper reads the original inputs with the requested trims. Once the manager publishes, for example, `film.en.srt`, it records that completion and queues the requested children in one SQLite transaction. Video retains the original inputs, order, trims and encode settings but clears subtitle flags. Translation reads the published SRT and is pinned to the default worker when enqueued. Changing the default does not move pinned work. Each child has its own UID and retains the recognition UID as `parent_uid` across claims and recovery. Completed video rows list published sibling and parent subtitles still present in history; the link never requires a matching history row. The original language and target must differ. The wire flag `tran_inmediate` prioritizes the translation, not the video dependency.
+Combined submissions create two waiting rows atomically. Audio extraction and Whisper share one lease and a local WAV. Video uses the same ordered inputs and trims without subtitle flags. Each row has its own UID, worker choice, retries and publication. Neither reader waits for the other. Older combined waiting rows are split during refresh, keeping the recognition UID.
 
-Separately submitted videos wait for recognition sharing any resolved input or the output stem. A late submission during encoding is checked again after probing and before publication; the encoder slot is free during this wait. A failed or canceled recognition blocks affected video until retried successfully or explicitly discarded from Failed. Standalone translation also waits on the producer of a matching SRT. Local translation occupies the whole worker until its model is unloaded.
+The manager enqueues translation in the same transaction that records successful SRT publication. It uses the selected LLM worker or the default at enqueue time. `tran_inmediate` prioritizes the translation within its queue. Standalone translation also waits on any producer of its SRT. Video and translation retain the recognition UID as `parent_uid` through recovery. Completed video rows list linked subtitles still in history, regardless of publication order.
 
-Workers write hidden `.svt-<lease>-<index><suffix>` siblings. The manager rejects missing, empty or symlink targets, probes video/photo outputs and requires AV1. Publication uses same-directory replacement, reserving names first if overwrite is off. A photo batch is not one atomic filesystem transaction. Only successful video/photo jobs may delete sources, and never while another waiting or running task references them.
+Workers write hidden `.svt-<lease>-<index><suffix>` siblings. The manager rejects missing, empty or symlink targets, probes video/photo outputs and requires AV1. Publication uses same-directory replacement, reserving names first if overwrite is off. A photo batch is not one atomic filesystem transaction. Only successful video/photo publication can authorize source deletion. If recognition still needs an input, the manager records that deletion request in the unfinished reader’s payload, not in user-visible history or the worker assignment. On successful recognition it rechecks all readers. Waiting, running and failed recognition protect the source. Translation reads the SRT, so it does not delay cleanup.
 
 ## Attempts and controls
 

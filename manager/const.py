@@ -2,7 +2,7 @@ from typing import Literal
 from pathlib import Path
 
 # Constants
-VERSION = "5.0.0-rc1"
+VERSION = "5.0.0-rc2"
 
 ImageSuffixs = [
     ".jpg",

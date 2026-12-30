@@ -3,17 +3,21 @@ import Up from "@mui/icons-material/ArrowUpwardRounded";
 import Down from "@mui/icons-material/ArrowDownwardRounded";
 import Remove from "@mui/icons-material/RemoveCircleOutlineRounded";
 import Add from "@mui/icons-material/AddRounded";
+import { PathField } from "~/components/path_dialog";
+import type { Device } from "~/hooks/fleet";
 import type { PrefixRule, SystemSettings } from "~/models/settings";
 
 type EditableRule = PrefixRule & { replace?: string };
 
 export default function PrefixRules<T extends EditableRule>({
+    device,
     mode,
     rules,
     empty,
     onMode,
     onRules,
 }: {
+    device?: Device;
     mode: SystemSettings["prefix_mode"];
     rules: T[];
     empty: T;
@@ -55,22 +59,19 @@ export default function PrefixRules<T extends EditableRule>({
                         <MenuItem value="normal">Normal</MenuItem>
                         <MenuItem value="regular">Regular</MenuItem>
                     </TextField>
-                    <TextField
-                        size="small"
-                        fullWidth
-                        label="Find"
-                        placeholder="/media/"
+                    <PathField
+                        purpose="prefix"
+                        label={device ? "Manager path" : "Manager path to hide"}
                         value={rule.find}
-                        onChange={(e) => edit(i, { find: e.target.value })}
+                        onChange={(find) => edit(i, { find })}
                     />
                     {rule.replace !== undefined && (
-                        <TextField
-                            size="small"
-                            fullWidth
-                            label="Replace"
-                            placeholder="/Volumes/NAS/"
+                        <PathField
+                            purpose="prefix"
+                            device={device}
+                            label="Worker path"
                             value={rule.replace}
-                            onChange={(e) => edit(i, { replace: e.target.value })}
+                            onChange={(replace) => edit(i, { replace })}
                         />
                     )}
                     <Stack direction="row">

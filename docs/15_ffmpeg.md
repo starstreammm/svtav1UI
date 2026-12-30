@@ -2,9 +2,9 @@
 
 [Contents](00_app_overview.md) · [Deployment](13_deployment.md) · [Worker media](09_worker_media.md)
 
-The [release workflow](../.github/workflows/publish.yml) runs [build-ffmpeg.sh](../docker/build-ffmpeg.sh) directly on `ubuntu-24.04` (x86-64) and `ubuntu-24.04-arm` (AArch64). Each host compiles for its own CPU architecture. Neither Docker nor QEMU is involved in compilation.
+The [release workflow](../.github/workflows/publish.yml) runs [build-ffmpeg.sh](../docker/build-ffmpeg.sh) directly on `ubuntu-latest` (x86-64) and `ubuntu-26.04-arm` (AArch64). Each host compiles for its own CPU architecture. Neither Docker nor QEMU is involved in compilation.
 
-## Build on Ubuntu 24.04
+## Build on Ubuntu 26.04
 
 Run from the repository root, after the WebUI build if building both. The script needs no root privileges. It shallow-clones the latest commit on each upstream default branch, builds in a temporary directory and installs only the stripped executables. Versions are not pinned, so separate runs can use different revisions.
 

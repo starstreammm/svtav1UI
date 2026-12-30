@@ -33,6 +33,7 @@ def workers(devices, translator):
             id=device["id"],
             name=config["alias"] or inv["name"],
             config=config,
+            local=not device["virtual"],
             kinds=kinds,
             accelerated=accelerated,
             auto=False,
@@ -46,6 +47,7 @@ def workers(devices, translator):
         pool["manager"] = dict(
             id="manager",
             name="Manager API",
+            local=False,
             kinds={"llm"},
             accelerated=False,
             auto=False,
@@ -71,22 +73,26 @@ def fingerprint(identity):
 
 def estimates(task, pool, estimator, translator):
     kind = stage(task["type"])
+    pin = task.get(
+        {
+            "video": "transcode_worker_id",
+            "photo": "transcode_worker_id",
+            "whisper": "whisper_worker_id",
+            "llm": "worker_id",
+        }[kind]
+    )
     plans = {}
     for device, worker in pool.items():
-        if kind not in worker["kinds"]:
+        if kind not in worker["kinds"] or (pin and device != pin):
             continue
-        if kind == "llm":
-            pin = task.get("worker_id")
-            if (pin and device != pin) or (not pin and not worker["auto"]):
-                continue
+        if kind == "llm" and not pin and not worker["auto"]:
+            continue
         phases = ("audio", "whisper") if kind == "whisper" else (kind,)
         plans[device] = {p: estimator.estimate(p, task, worker, translator) for p in phases}
     durations = [duration(p) for k, p in plans.items() if pool[k]["available"]]
     if not durations:
         durations = [duration(p) for p in plans.values()]
     eta = min(durations, default=0)
-    if kind == "whisper" and "video" in task["type"]:
-        eta += estimates(dict(task, type="video"), pool, estimator, translator)[0]
     return eta, json.dumps(plans)
 
 
@@ -105,21 +111,14 @@ def stage(task_type):
     return "whisper" if task_type.startswith("whisper") else task_type
 
 
-def dependency_keys(task):
-    return {("input", item["path"]) for item in task["input"]} | {
-        ("output", str(Path(task["output"]).with_suffix("")))
-    }
-
-
-def dependencies(rows):
-    keys = set()
+def pending_subtitles(rows):
+    paths = set()
     for row in rows:
         if stage(row["type"]) == "whisper":
             task = json.loads(row["payload"])
-            keys.update(dependency_keys(task))
             subtitle = Path(task["output"]).with_suffix(f".{task['args']['subtitle']}.srt")
-            keys.add(("subtitle", str(subtitle)))
-    return keys
+            paths.add(str(subtitle))
+    return paths
 
 
 def remaining(row, now):
@@ -128,7 +127,7 @@ def remaining(row, now):
     return row["eta"]
 
 
-def placements(pool, waiting, running, failed):
+def placements(pool, waiting, running, failed, llm_batches):
     """LPT list scheduling with earliest-finish placement and two resource clocks."""
     now = time()
     # CPU is required for every entry stage. Exclusive jobs also need the ASR lane.
@@ -146,23 +145,46 @@ def placements(pool, waiting, running, failed):
         if not (row["phase"] == "whisper" and row["parallel"]):
             cpu[device] = max(cpu[device], busy)
 
-    blockers = dependencies([*waiting, *running, *failed])
+    blockers = pending_subtitles([*waiting, *running, *failed])
     # Explicit ordering wins. Start accelerated pipelines early to expose the CPU lane.
     accelerators = {k for k in cpu if pool[k]["accelerated"] and "whisper" in pool[k]["kinds"]}
 
     def rank(row):
+        # Translation is always routed to one worker. A cold local model goes
+        # last; once loaded, drain its ready queue before accepting more media.
+        group = 1
+        if row["type"] == "llm":
+            device = next(iter(json.loads(row["estimates"])), None)
+            if device in pool:
+                group = 2 if pool[device]["local"] and device not in llm_batches else 0
         if row["priority"]:
-            return 0, row["sort"]
+            return group, 0, row["sort"]
         if accelerators and stage(row["type"]) == "whisper":
-            return 1, -row["eta"]
-        return 2, -row["eta"]
+            return group, 1, -row["eta"]
+        return group, 2, -row["eta"]
+
+    # Look ahead one sibling without changing priority or reserving a future lease.
+    # Taking the fastest encoder can otherwise strand recognition on that same CPU.
+    by_uid = {row["uid"]: row for row in waiting}
+    siblings = {}
+    for video in waiting:
+        if video["type"] != "video":
+            continue
+        whisper = by_uid.get(video["parent_uid"])
+        if whisper and stage(whisper["type"]) == "whisper":
+            siblings[whisper["uid"]] = video
+            siblings[video["uid"]] = whisper
 
     for row in sorted(waiting, key=rank):
         kind = stage(row["type"])
-        if kind == "video" and blockers.intersection(dependency_keys(json.loads(row["payload"]))):
+        if kind == "llm" and json.loads(row["payload"])["input"] in blockers:
             continue
-        if kind == "llm" and ("subtitle", json.loads(row["payload"])["input"]) in blockers:
-            continue
+        sibling = siblings.pop(row["uid"], None)
+        other_plans = {}
+        if sibling:
+            siblings.pop(sibling["uid"])
+            other_plans = json.loads(sibling["estimates"])
+            other_clock = cpu if sibling["type"] == "video" else exclusive
         candidates = []
         for device, plan in json.loads(row["estimates"]).items():
             if device not in cpu:
@@ -174,10 +196,24 @@ def placements(pool, waiting, running, failed):
             deadline = worker["deadline"]
             if finish == float("inf") or (deadline and now + finish >= deadline):
                 continue
+            pair_finish = float("inf")
+            for other, other_plan in other_plans.items():
+                if other not in cpu:
+                    continue
+                other_start = other_clock[other]
+                if other == device:
+                    if stage_estimate(plan) is None:
+                        continue
+                    other_start = max(other_start, finish)
+                other_finish = other_start + duration(other_plan)
+                alarm = pool[other]["deadline"]
+                if not alarm or now + other_finish < alarm:
+                    pair_finish = min(pair_finish, max(finish, other_finish))
             # Prefer free accelerators, but don't hold up cold work behind a busy device.
             cpu_asr = kind == "whisper" and not worker["accelerated"]
             candidates.append(
                 (
+                    pair_finish,
                     start > 0 and kind == "whisper",
                     cpu_asr,
                     finish,
@@ -189,7 +225,7 @@ def placements(pool, waiting, running, failed):
             )
         if not candidates:
             continue
-        _, _, finish, start, _, device, plan = min(candidates)
+        _, _, _, finish, start, _, device, plan = min(candidates)
         known = stage_estimate(plan) is not None
         yield row, device, plan, start, now + finish if known else None
         # Unknown work occupies the slot until a real heartbeat supplies progress.
