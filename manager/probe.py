@@ -1,7 +1,5 @@
 import asyncio
 import json
-import logging
-import shlex
 from pathlib import Path
 from typing import Literal
 
@@ -9,7 +7,8 @@ from natsort import natsorted
 from pydantic import BaseModel
 from pypinyin import lazy_pinyin
 
-from .const import Codec, ImageSuffixs, VideoSuffixs
+from .const import STAGING_NAME, Codec, ImageSuffixs, VideoSuffixs
+from .logs import log
 from .models import ImageInfo, ImageInfoForTask, VideoInfo, VideoTranscodeArgs
 
 
@@ -42,7 +41,7 @@ async def probe(path: Path) -> VideoInfo | ImageInfo:
     if not image:
         entries += ",avg_frame_rate,bit_rate,duration:format=duration"
     cmd = ["ffprobe", "-v", "error", "-show_entries", entries, "-of", "json", str(path.resolve())]
-    logging.debug("Fetch file info with command: %s", shlex.join(cmd))
+    log.debug("Probing %r", str(path))
     proc = await asyncio.create_subprocess_exec(
         *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
     )
@@ -54,6 +53,7 @@ async def probe(path: Path) -> VideoInfo | ImageInfo:
         await proc.wait()
         raise
     if proc.returncode != 0:
+        log.warning("FFprobe exited with status %s for %r", proc.returncode, str(path))
         raise ValueError(f"ffprobe failed: {stderr.decode()}")
 
     metadata = json.loads(stdout)
@@ -176,7 +176,10 @@ async def probe_batch(path: Path, kind: Literal["video", "image"]):
         (
             p
             for p in path.iterdir()
-            if not p.name.startswith(".") and p.suffix.lower() in suffixes and p.is_file()
+            if not p.name.startswith(".")
+            and p.suffix.lower() in suffixes
+            and not STAGING_NAME.fullmatch(p.name)
+            and p.is_file()
         ),
         key=lambda file: lazy_pinyin(file.name),
     )

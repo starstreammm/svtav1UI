@@ -12,12 +12,13 @@ export default function OutputTitle({
     divider = false,
     children,
 }: {
-    directory: OutputDirectory;
+    directory: OutputDirectory | null;
     divider?: boolean;
     children?: React.ReactNode;
 }) {
     const [open, setOpen] = useState(false);
-    const path = directory.value.replace(/\/+$/, "");
+    const value = directory?.value ?? "Same as input folder";
+    const path = value.replace(/\/+$/, "");
     const split = path.lastIndexOf("/") + 1;
 
     return (
@@ -38,12 +39,13 @@ export default function OutputTitle({
                         },
                     }}
                 >
-                    {children}
+                    {directory && children}
                 </Box>
             </IslandHeader>
             <ButtonBase
-                aria-label={directory.value ? `Output Path: ${directory.value}` : "Output Path"}
-                title={directory.value}
+                disabled={!directory}
+                aria-label={value ? `Output Path: ${value}` : "Output Path"}
+                title={value}
                 onClick={() => setOpen(true)}
                 sx={{
                     flexShrink: 0,
@@ -53,6 +55,7 @@ export default function OutputTitle({
                     p: 1.5,
                     borderRadius: "12px",
                     bgcolor: "rgba(var(--mui-palette-primary-mainChannel) / 0.12)",
+                    "&.Mui-disabled": { color: "text.secondary", bgcolor: "action.disabledBackground" },
                     "&:hover": {
                         bgcolor: "rgba(var(--mui-palette-primary-mainChannel) / 0.22)",
                     },
@@ -62,7 +65,7 @@ export default function OutputTitle({
                     },
                 }}
             >
-                <FolderRoundedIcon color="primary" sx={{ fontSize: 30 }} />
+                <FolderRoundedIcon color={directory ? "primary" : "inherit"} sx={{ fontSize: 30 }} />
                 <Box
                     component="span"
                     sx={{
@@ -86,12 +89,12 @@ export default function OutputTitle({
                             maxWidth: "100%",
                         }}
                     >
-                        {path.slice(split) || directory.value || "Output Path"}
+                        {path.slice(split) || value || "Output Path"}
                     </Typography>
                 </Box>
-                <ChevronRightRoundedIcon sx={{ ml: "auto", color: "text.secondary" }} />
+                {directory && <ChevronRightRoundedIcon sx={{ ml: "auto", color: "text.secondary" }} />}
             </ButtonBase>
-            {open && (
+            {open && directory && (
                 <PathDialog
                     label="Output Path"
                     purpose={directory.purpose}

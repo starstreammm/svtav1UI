@@ -1,9 +1,18 @@
-import { Button, FormHelperText, Stack, Switch, TextField, Typography } from "@mui/material";
+import {
+    Button,
+    FormHelperText,
+    MenuItem,
+    Select,
+    Stack,
+    Switch,
+    TextField,
+    Typography,
+} from "@mui/material";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import PrefixRules from "~/components/prefix_rules";
-import type { SystemSettings } from "~/models/settings";
+import { managerLogLevels, type SystemSettings } from "~/models/settings";
 import { api } from "~/hooks/api";
 import { pushError } from "~/components/error_popout";
 import { UI_VERSION } from "~/models/const";
@@ -59,6 +68,29 @@ export default function SystemSettingPage() {
                     <Button variant="outlined" loading={recheck.isPending} onClick={() => recheck.mutate()}>
                         Recheck functions
                     </Button>
+                </SettingItemFrame>
+                <SettingItemFrame
+                    title="Manager log level"
+                    desc="Applies immediately to daily log files and Docker output. DEBUG includes step-by-step task progress."
+                >
+                    <Select
+                        size="small"
+                        sx={{ minWidth: 140 }}
+                        inputProps={{ "aria-label": "Manager log level" }}
+                        value={settings.log_level}
+                        onChange={(event) =>
+                            system.update({
+                                ...settings,
+                                log_level: event.target.value as SystemSettings["log_level"],
+                            })
+                        }
+                    >
+                        {managerLogLevels.map((level) => (
+                            <MenuItem key={level} value={level}>
+                                {level}
+                            </MenuItem>
+                        ))}
+                    </Select>
                 </SettingItemFrame>
                 <SettingItemFrame
                     title="Certificate inactivity limit (hours)"

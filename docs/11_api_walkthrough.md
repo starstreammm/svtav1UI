@@ -73,7 +73,7 @@ The response is an integer, for example `42`. It identifies the recognition row.
 
 ## 3. Report an attempt
 
-During **Checking inputs**, the worker receives only the lease and mapped input paths in `input_check`, not an executable job. Both hosts hash up to the first 3 MiB of each file in order. Only [matching checksums](07_fleet_protocol.md#input-checks) release the assignment. For the video job the first staging target might be `/Volumes/NAS/.svt-734aac5d6bbc44a1bb723bde13c00d11-0.mp4`. The manager sees the same file under `/media/`. The worker must not write the final `film.mp4` directly.
+During **Checking inputs**, the worker receives only the lease and mapped input paths in `input_check`, not an executable job. Both hosts hash up to the first 3 MiB of each file in order. Only [matching checksums](07_fleet_protocol.md#input-checks) release the assignment. For the video job the first staging target might be `/Volumes/NAS/svt-734aac5d6bbc44a1bb723bde13c00d11-0.part.mp4`. The manager sees the same file under `/media/`. The worker must not write the final `film.mp4` directly.
 
 The following request and response are the decoded **string contents** of the two `Envelope.json` fields, not literal protobuf messages. The worker is encoding and has already supplied its inventory.
 

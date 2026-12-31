@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from natsort import natsorted
 from pypinyin import lazy_pinyin
 
-from .const import ImageSuffixs, VideoSuffixs
+from .const import STAGING_NAME, ImageSuffixs, VideoSuffixs
 from .models import ApiPath, Rule
 
 path_router = APIRouter(prefix="/path", tags=["Path"])
@@ -138,7 +138,11 @@ def manager_listing(path: str, filters: str) -> ApiPath:
                 continue
             if item.is_dir():
                 dirs.append(item.name)
-            elif item.suffix.lower() in suffixes and item.is_file():
+            elif (
+                item.suffix.lower() in suffixes
+                and not STAGING_NAME.fullmatch(item.name)
+                and item.is_file()
+            ):
                 files.append(item.name)
     except OSError as error:
         raise HTTPException(400, str(error)) from error

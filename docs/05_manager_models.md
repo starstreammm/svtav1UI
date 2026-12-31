@@ -29,6 +29,8 @@ Video and photo submissions accept nullable `transcode_worker_id`. Videos also a
 
 ## Settings
 
+`SystemSettings.log_level` sets the [manager logging threshold](../README.md#manager-logs) for files and stdout: `ERROR` (default), `WARNING`, `INFO` or `DEBUG`. It takes effect on save and is restored at startup.
+
 `SystemSettings.expiry_hours` is the certificate inactivity limit for all workers (integer hours, 1–8760, default 720). It is not part of task or device settings. `prefix_mode` (default `longest first`, or `manual`) and `hidden_prefixes` (default empty) use worker prefix matching on task-list directories only. Each entry has `mode` and `find`, without replacement. The manager strips one matching prefix, never the filename. A fully hidden folder displays as `.`.
 
 `TranscodeSettings` supplies media defaults and the per-job overwrite, deletion and retry policy.

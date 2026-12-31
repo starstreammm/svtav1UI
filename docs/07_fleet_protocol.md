@@ -49,7 +49,7 @@ Example decoded heartbeat after enrollment:
 **Assignment:** starts with the submitted [task model](05_manager_models.md#media-and-submission-models). The manager translates the input paths and `output` for this worker, then adds:
 
 - `kind`: `video`, `photo`, `whisper` or `llm`; `lease`: opaque attempt identifier.
-- `targets`: translated staging paths, one per photo or one for the entire job. Write **only** to these, never to the final `output`.
+- `targets`: translated staging paths, one per photo or one for the entire job. Write **only** to these, never to the final `output`. The manager assigns `svt-<lease>-<index>.part<suffix>` names.
 - `config`: device settings without `rules`, `mode` or `llm_busy`. GPU/NPU use requires both inventory support and opt-in.
 - `translator`: current recognition and generation settings without `llm_key`, `llm_type` or `default_worker_id`. For `kind: "llm"`, the manager adds `translator.retry` (System retry count, 0–8) for single-cue retries. Upgrade the manager and local translation workers together for indexed translation.
 

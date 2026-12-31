@@ -26,7 +26,7 @@ The first size is the distributable executable. The second includes intermediate
 | Symbol | Responsibility |
 | --- | --- |
 | `main()` | Parses default/run, pair, state, reset, help, version and background mode. For run/pair, takes the lock, loads or obtains credentials and selects foreground or background execution. |
-| `background(guard)` | Configures a detached `run` child with closed stdin and appended log output, releases the lock for the child, spawns and prints PID and log path. Pairing happens before detaching. |
+| `background(guard)` | Configures a detached `run` child with closed stdin and stdout, releases the lock for the child, spawns and prints its PID. Pairing happens before detaching. Only `--debug` keeps stderr attached. |
 | `Report` | Serializable snapshot of lease, phase, active seconds, audio seconds, per-image timings for completed photo jobs, live FFmpeg metrics, optional [LLM dialogue](07_fleet_protocol.md#payloads), progress, detail and state. |
 | `Monitor`, `Monitor::update(progress, detail)` | Producer-side report sender and suspension receiver. Update clamps progress to 0–100 and truncates detail to 4096 characters. |
 | `Running`, `Running::stop()` | Owns the report receiver, task handle and cancellation sender. Stop cancels inference or aborts media and waits before cleaning lease-specific staging files. |
@@ -42,16 +42,16 @@ On macOS and Windows, [shared path resolution](../worker/src/shared_path.rs) acc
 
 ## Identity and local state
 
-[identity.rs](../worker/src/identity.rs) stores files in `SVT_WORKER_DATA` (the container identity volume) or **beside the executable** by default. Keep this directory private and writable. `svt-worker.json` holds secrets; `svt-worker.state` is the status cache, `svt-worker.lock` guards process ownership, and `svt-worker.log` receives background output.
+[identity.rs](../worker/src/identity.rs) stores files in `SVT_WORKER_DATA` (the container identity volume) or **beside the executable** by default. Keep this directory private and writable. `svt-worker.json` holds secrets, `svt-worker.state` is the status cache and `svt-worker.lock` guards process ownership. Workers do not create log files. Logging is off by default; `--debug` enables stderr diagnostics for this run, including detached and local inference children. The manager log level is independent.
 
 | Symbol | Responsibility |
 | --- | --- |
 | `Client` | Wraps `Grpc<Channel>`. The shared `call` method waits for readiness, sends the unary request and returns the response string. |
 | `Timing`, `Issued` | Timing is the last contact and expiry pair. Issued adds worker ID, client certificate and private key to those timestamps. |
-| `Credentials`, `State` | Credentials stores host, TLS and mTLS ports, CA, optional IP and flattened issued data. State stores ID, printable status and timing separately. |
+| `Credentials`, `State` | Credentials stores host, TLS and mTLS ports, CA, IP and flattened issued data. State stores ID, printable status and timing separately. |
 | `path(extension)` | Resolves the state directory and file named `svt-worker.<extension>`. |
 | `lock()` | Attempts a nonblocking exclusive file lock. Returns an owning file, `None` if already held, or an I/O error. |
-| `reset()` | Holds the process lock, lists existing credentials (including the legacy fallback), status cache and log, and deletes them only after `yes`. Does not parse credentials or contact the manager. The empty lock file stays in place. |
+| `reset()` | Holds the process lock, lists existing credentials and status cache in the worker’s data directory, and deletes them only after `yes`. Does not parse credentials or contact the manager. The empty lock file stays in place. |
 | `save(file, data, durable)` | Serializes JSON to a sibling temporary file, flushes, optionally syncs and persists it over the destination. |
 | `connect(host, port, ca, identity)` | Resolves and tries addresses with five-second connection and RPC timeouts, pinned CA, fixed TLS server name and optional client identity. Returns client and connected IP. |
 
@@ -59,10 +59,10 @@ On macOS and Windows, [shared path resolution](../worker/src/shared_path.rs) acc
 
 | Method | Responsibility |
 | --- | --- |
-| `load()` | Reads local credentials or falls back to the OS configuration directory's `svt-worker/identity.json`. Returns `None` when absent; malformed JSON is an error. |
+| `load()` | Reads `svt-worker.json` from the selected worker data directory. Returns `None` when absent; malformed JSON is an error. |
 | `pair(token, ports)` | Splits `code@address` and extracts the secret and CA from the code (`-` reads stdin), gathers inventory, enrolls over TLS and persists credentials and ports. `--port TLS,MTLS` overrides the defaults `33300,33301`. |
 | `client()` | Opens the authenticated channel on the saved mTLS port and records the resolved IP in memory. |
-| `renew()` | Calls Refresh, rejects a changed nonempty worker ID, replaces issued data and persists it. |
+| `renew()` | Calls Refresh, rejects a changed worker ID, replaces issued data and persists it. |
 | `persist()` | Durably saves credentials and seeds the state cache as disconnected. |
 | `timing()`, `last_timing()` | The first reads issued timestamps; the second uses the latest applicable state cache. |
 | `record(status, timing)` | Writes the status cache without a durable sync. |

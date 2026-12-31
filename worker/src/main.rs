@@ -8,13 +8,14 @@ mod translation;
 
 use anyhow::{bail, Context, Result};
 use identity::{Client, Credentials, Ports, Timing};
+use log::debug;
 use ring::digest::{Context as Digest, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     fs::File,
-    io::Read,
+    io::{Read, Write},
     process::{Command, Stdio},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -24,16 +25,43 @@ use tokio::{
 };
 use tonic::{Code, Status};
 
-const HELP: &str = "Usage: svt-worker [COMMAND] [-d]
+const HELP: &str = "Usage: svt-worker [COMMAND] [-d] [--debug]
 
     run                 Connect to the saved manager (default)
     pair TOKEN          Pair and run (use - to read the token from stdin)
     --port TLS,MTLS     Override pairing and control ports (pair only; default 33300,33301)
     state               Show connection details and certificate expiry
-    reset               Delete local credentials, state and log after confirmation
+    reset               Delete local credentials and state after confirmation
     -d                  Run in the background; stop from the Device page (run or pair only)
+    --debug             Print detailed diagnostics to stderr (default: off)
     -h, --help          Show this help
     --version           Show the worker version";
+
+struct DebugConsole;
+
+impl log::Log for DebugConsole {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        // Do not include transport traces or RPC payloads.
+        matches!(
+            metadata.target().split("::").next(),
+            Some("svt_worker" | "svt_inference")
+        )
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            // A detached worker must survive its terminal closing.
+            let _ = writeln!(
+                std::io::stderr(),
+                "{} DEBUG {}",
+                httpdate::fmt_http_date(SystemTime::now()),
+                record.args()
+            );
+        }
+    }
+
+    fn flush(&self) {}
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Dialogue {
@@ -106,6 +134,7 @@ impl Monitor {
         self.report.send_modify(|r| {
             r.progress = progress.clamp(0., 100.);
             r.detail = detail.into().chars().take(4096).collect();
+            debug!("{}: {} {:.2}% {}", r.lease, r.phase, r.progress, r.detail);
         });
     }
 }
@@ -121,6 +150,10 @@ struct Running {
 
 impl Running {
     async fn stop(&mut self) {
+        debug!(
+            "{}: stopping and cleaning staging files",
+            self.report.borrow().lease
+        );
         self.cancel.take();
         if self.report.borrow().phase != "llm" {
             self.task.abort();
@@ -130,7 +163,7 @@ impl Running {
         let Ok(targets) = self.targets.try_recv() else {
             return; // Cancelled or failed before opening any targets.
         };
-        let prefix = format!(".svt-{}-", self.report.borrow().lease);
+        let prefix = format!("svt-{}-", self.report.borrow().lease);
         for target in &targets {
             let name = std::path::Path::new(target)
                 .file_name()
@@ -140,7 +173,7 @@ impl Running {
             }
             if let Err(error) = std::fs::remove_file(target) {
                 if error.kind() != std::io::ErrorKind::NotFound {
-                    eprintln!("Cannot clean {target}: {error}");
+                    debug!("Cannot clean {target}: {error}");
                 }
             }
         }
@@ -163,6 +196,7 @@ async fn stop_jobs(jobs: &mut HashMap<String, Running>, batch: &mut Option<trans
 fn launch(lease: String, job: Value, batch: Option<translation::Batch>) -> Running {
     let (suspend, control) = watch::channel(false);
     let kind = job["kind"].as_str().unwrap_or_default();
+    debug!("{lease}: starting {kind}");
     let (cleanup, targets) = oneshot::channel();
     let (tx, report) = watch::channel(Report {
         phase: if kind == "whisper" { "audio" } else { kind }.into(),
@@ -212,10 +246,12 @@ fn launch(lease: String, job: Value, batch: Option<translation::Batch>) -> Runni
                 Ok(()) => {
                     r.progress = 100.;
                     r.state = "done";
+                    debug!("{}: {} finished in {:.2}s", r.lease, r.phase, r.seconds);
                 }
                 Err(error) => {
                     r.detail = format!("{error:#}").chars().take(4096).collect();
                     r.state = "failed";
+                    debug!("{}: {} failed: {:?}", r.lease, r.phase, r.detail);
                 }
             }
         });
@@ -264,6 +300,7 @@ impl InputCheck {
     fn start(request: InputRequest) -> Self {
         let (tx, result) = watch::channel(None);
         let lease = request.lease;
+        debug!("{lease}: checking {} inputs", request.paths.len());
         let id = lease.clone();
         tokio::task::spawn_blocking(move || {
             let mut buffer = vec![0; 1024 * 1024];
@@ -281,8 +318,12 @@ impl InputCheck {
                 #[cfg(not(any(target_os = "macos", windows)))]
                 let result = checksum(path.as_ref(), &mut buffer, &tx);
                 match result {
-                    Ok(hash) => hashes.push(hash),
+                    Ok(hash) => {
+                        hashes.push(hash);
+                        debug!("{id}: checked input {}", hashes.len());
+                    }
                     Err(error) => {
+                        debug!("{id}: input check failed: {error}");
                         tx.send_replace(Some(
                             json!({"lease": id, "error": format!("{path}: {error}")}),
                         ));
@@ -369,7 +410,7 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
                 match result {
                     Ok(value) => Some(value),
                     Err(error) => {
-                        eprintln!("Worker probe failed: {error}");
+                        debug!("Worker probe failed: {error}");
                         None
                     }
                 }
@@ -419,12 +460,14 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
         let exchange = async {
             if client.is_none() {
                 if !paired {
+                    debug!("Renewing worker credentials");
                     auth.renew().await?;
                     timing = auth.timing();
                 }
                 paired = false;
                 client = Some(auth.client().await?);
             }
+            debug!("Sending heartbeat with {} reports", reports.len());
             let response = client.as_mut().unwrap().heartbeat(&request).await?;
             Ok(serde_json::from_str(&response)?)
         };
@@ -448,7 +491,7 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
                     }
                     stop_jobs(&mut jobs, &mut batch).await;
                     auth.record("Pairing required", timing)?;
-                    eprintln!("Manager has no record of this worker. Starting fresh pairing.");
+                    debug!("Manager has no record of this worker. Starting fresh pairing.");
                     auth = Credentials::pair("-", auth.ports).await?;
                     paired = true;
                     timing = auth.timing();
@@ -469,7 +512,7 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
                     "Disconnected"
                 };
                 if status != last_status {
-                    eprintln!("{status}: {error}");
+                    debug!("{status}: {error}");
                     auth.record(status, timing)?;
                     last_status = status;
                 }
@@ -490,7 +533,7 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
         withdrawn = false;
         inventory = None;
         if last_status != "Connected" {
-            eprintln!("Connected to {}", auth.host);
+            debug!("Connected to {}", auth.host);
             last_status = "Connected";
         }
         timing = reply.timing;
@@ -510,6 +553,7 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
         // Slow mounts must not block normal heartbeats or running jobs.
         if probe.is_none() {
             if let Some(request) = reply.mapping {
+                debug!("Checking {} mapped paths", request.paths.len());
                 probe = Some(tokio::task::spawn_blocking(move || {
                     let report = match device::mapping_challenges(&request.paths, &request.id) {
                         Ok(()) => json!({"id": request.id}),
@@ -518,6 +562,7 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
                     ("mapping", report)
                 }));
             } else if let Some(request) = reply.ls {
+                debug!("Listing model directory");
                 probe = Some(tokio::task::spawn_blocking(move || {
                     let report = match device::list_models(&request.path) {
                         Ok((dir, file)) => json!({"id": request.id, "dir": dir, "file": file}),
@@ -528,6 +573,7 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
                     ("ls", report)
                 }));
             } else if let Some(request) = reply.check {
+                debug!("Checking installed tools");
                 probe = Some(tokio::task::spawn_blocking(move || {
                     let report = match device::presence() {
                         Ok(presence) => json!({"id": request.id, "presence": presence}),
@@ -551,6 +597,7 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
                 jobs.remove(&report.lease);
             } else if report.request_load {
                 if let Some(ms) = reply.load_for_ms {
+                    debug!("{}: model load granted for {ms} ms", report.lease);
                     // Count the whole exchange against the grant, using only the worker's clock.
                     let before = sent.duration_since(UNIX_EPOCH)?.as_millis() as u64 + ms;
                     let _ = job.load.try_recv()?.send(before);
@@ -586,6 +633,7 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
             });
         }
     }
+    debug!("Stopping worker");
     drop(checking);
     if let Some(handle) = refresh {
         handle.abort();
@@ -595,25 +643,25 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
         let message = json!({"offline":true,"cpu":0,"memory":0,"reports":[]});
         match time::timeout(Duration::from_secs(2), client.heartbeat(&message)).await {
             Ok(Ok(_)) => {}
-            Ok(Err(error)) => eprintln!("Could not report shutdown: {error}"),
-            Err(_) => eprintln!("Timed out reporting shutdown"),
+            Ok(Err(error)) => debug!("Could not report shutdown: {error}"),
+            Err(_) => debug!("Timed out reporting shutdown"),
         }
     }
     Ok(())
 }
 
 fn background(guard: File) -> Result<()> {
-    let log = File::options()
-        .create(true)
-        .append(true)
-        .open(identity::path("log")?)?;
     let mut child = Command::new(std::env::current_exe()?);
     child
         .args(["run", "-d"])
         .env("SVT_WORKER_DETACHED", "1")
         .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log);
+        .stdout(Stdio::null());
+    if log::log_enabled!(log::Level::Debug) {
+        child.arg("--debug");
+    } else {
+        child.stderr(Stdio::null());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -634,17 +682,18 @@ fn background(guard: File) -> Result<()> {
     }
     drop(guard);
     let worker = child.spawn()?;
-    println!(
-        "Started worker PID {}. Log: {}",
-        worker.id(),
-        identity::path("log")?.display()
-    );
+    println!("Started worker PID {}", worker.id());
     Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
+    if let Some(index) = args.iter().position(|arg| arg == "--debug") {
+        args.remove(index);
+        log::set_logger(&DebugConsole).expect("Worker logger already initialized");
+        log::set_max_level(log::LevelFilter::Debug);
+    }
     if args == ["--inference-child"] {
         return translation::serve();
     }

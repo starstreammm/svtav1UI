@@ -32,8 +32,6 @@ interface WaitingBase extends TaskSummary {
     pending?: boolean;
     estimated_finish: string | null;
     planned_eta: number | null;
-    eta: number | null;
-    sort: number | null;
     error: string[];
 }
 

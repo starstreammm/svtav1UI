@@ -30,6 +30,10 @@ For [local testing and debugging only](../README.md#local-manager-for-testing-an
 
 The WebUI and API use HTTP only and have no login. Keep port 38889 on loopback and use an authenticated HTTPS reverse proxy for remote administration. Limit the two [fleet ports](12_fleet_ca.md) to your worker network.
 
+## Container logs
+
+In both manager images, [Supervisor](../docker/manager.ini) forwards the manager's stdout to Docker. Use `docker compose -f docker/compose/aio.yml logs -f aio` or `docker compose -f docker/compose/manager.yml logs -f manager`. The [manager log level](../README.md#manager-logs) also controls the daily files in `/app/manager/data/logs/`. nginx and Uvicorn access logs are disabled; nginx still writes warnings and errors to stderr.
+
 ## AIO CPU scheduling
 
 In AIO, [Supervisor](../docker/aio.ini) starts the local worker with `nice -n 19`. FFmpeg inherits this lower CPU priority. The manager and nginx keep their normal priority, so Linux favors them during CPU contention. This leaves idle CPU time available for transcoding and requires no extra container privileges.
@@ -46,9 +50,9 @@ In the manager and AIO images, `tini` runs as PID 1 and forwards Docker's `SIGTE
 
 Manager volumes mount at `/app/manager/data` and contain the database and fleet CA. Worker volumes mount at `/var/lib/svt-worker` via `SVT_WORKER_DATA`. Never share an identity volume between workers. Reuse the same Compose project and volumes only for compatible upgrades. AIO and the standalone manager use different volumes; switching templates does not transfer state.
 
-**Upgrading from v7 or earlier (including RC2):** Finish outstanding work, export device settings and record global settings and provider credentials securely. Back up the stopped manager and worker volumes. Use a new manager volume and, for AIO, a new worker identity volume. Pair workers again and restore settings. No history, credentials or settings are imported. Keep the old volumes for rollback.
+**Upgrading to v5.1.0 from a prerelease (including RC3):** Finish outstanding work, export device settings and record global settings and provider credentials securely. Back up the stopped manager and worker volumes. Use a new manager volume and, for AIO, a new worker identity volume. Pair workers again and restore settings. No history, credentials or settings are imported. Keep the old volumes for rollback.
 
-**Upgrading an existing v8 installation:** Pause each worker, let current tasks and manager-side translations finish and back up the stopped manager's data volume. Keep the database and CA together. Pull and recreate the service with the same template, for example:
+**Recreating a compatible v9 installation:** Pause each worker, let current tasks and manager-side translations finish and back up the stopped manager's data volume. Keep the database and CA together. Pull and recreate the service with the same template, for example:
 
 ```sh
 docker compose -f docker/compose/aio.yml pull
@@ -76,7 +80,11 @@ The MLX archive contains only `libsvt_mlx.dylib` and [download-mlx-metallib.sh](
 
 These steps reproduce the image build for testing and debugging. Use the published images for deployment.
 
-The [root Dockerfile](../Dockerfile) copies prebuilt WebUI, worker and [static media tools](15_ffmpeg.md). Keep the repository root as the build context; [.dockerignore](../.dockerignore) limits what is sent to the builder. All three images use Debian trixie. Worker and AIO include a native glibc worker that verifies the pinned fleet CA. Manager and AIO use Python 3.14.10 and CatBoost manylinux wheels with libgomp. A separate stage installs the locked virtual environment so the images do not ship uv. Only AIO installs `curl` and `jq` for automatic pairing.
+The [root Dockerfile](../Dockerfile) copies prebuilt WebUI, worker and [static media tools](15_ffmpeg.md). Keep the repository root as the build context; [.dockerignore](../.dockerignore) limits what is sent to the builder.
+
+- **Worker** uses the distroless Debian 13 C/C++ runtime for the native glibc worker, static FFmpeg and `tini`. There is no shell or package manager. Pass worker arguments directly, as in the [pairing instructions](../README.md#separate-manager-and-worker).
+- **Manager and AIO** share a Python 3.14.10 slim-trixie base. Supervisor and the manager use the same interpreter. A build stage installs hash-checked dependencies from [uv.lock](../uv.lock), including the Docker-only Supervisor group. The images omit uv, bundled dependency test directories and CatBoost's plotting packages (Graphviz, Matplotlib and Plotly). [ETA training and prediction](14_eta_scheduling.md) retain the CatBoost manylinux wheel, libgomp, NumPy, pandas and SciPy.
+- **AIO** adds the same native worker and FFmpeg, plus `curl` and `jq` for automatic pairing.
 
 Run the following from the repository root on Linux with Node.js 24, npm, Rust via rustup, a C toolchain and Docker Buildx. The example builds for the current Linux host, not a cross-compiled target.
 
@@ -118,7 +126,7 @@ Only the WebUI and native release archives use temporary Actions artifacts. The 
 
 | Git tag example | Versioned tags published on both registries | Moving tags updated |
 | --- | --- | --- |
-| `v5.0.0` | `manager-v5.0.0`, `worker-v5.0.0`, `aio-v5.0.0` | `manager`, `worker`, `aio` and `latest` (AIO) |
+| `v5.1.0` | `manager-v5.1.0`, `worker-v5.1.0`, `aio-v5.1.0` | `manager`, `worker`, `aio` and `latest` (AIO) |
 | `v5.0.1-rc1` | `manager-v5.0.1-rc1`, `worker-v5.0.1-rc1`, `aio-v5.0.1-rc1` | None |
 | `v5.0.1-beta2` | `manager-v5.0.1-beta2`, `worker-v5.0.1-beta2`, `aio-v5.0.1-beta2` | None |
 

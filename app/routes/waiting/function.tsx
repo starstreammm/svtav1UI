@@ -11,9 +11,7 @@ interface ApiSort {
 
 export async function fetchWaitingList(path: "task/waiting" | "task/waiting/llm") {
     try {
-        return await api
-            .get(path, { searchParams: path === "task/waiting" ? { grouped: true } : undefined })
-            .json<TaskGroup<ApiWaiting>[]>();
+        return await api.get(path, { searchParams: { grouped: true } }).json<TaskGroup<ApiWaiting>[]>();
     } catch (error) {
         pushError(error, path === "task/waiting" ? "Fetch waiting tasks" : "Fetch LLM waiting tasks");
         throw error;

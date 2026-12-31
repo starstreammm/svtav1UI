@@ -1,5 +1,5 @@
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -253,6 +253,7 @@ def match_prefix(path, mode, rules):
 
 
 class SystemSettings(BaseModel):
+    log_level: Literal["ERROR", "WARNING", "INFO", "DEBUG"] = "ERROR"
     expiry_hours: int = Field(default=720, ge=1, le=8760)
 
     prefix_mode: Literal["longest first", "manual"] = "longest first"
@@ -302,11 +303,15 @@ class LLMBusyTime(BaseModel):
             raise ValueError("Unknown time zone") from error
         return self
 
-    def contains(self, timestamp):
-        clock = datetime.fromtimestamp(timestamp, ZoneInfo(self.zone)).strftime("%H:%M")
-        if self.start < self.end:
-            return self.start <= clock < self.end
-        return clock >= self.start or clock < self.end
+    def active_date(self, timestamp) -> str | None:
+        """Identify a busy window by the local date it started, even after midnight."""
+        local = datetime.fromtimestamp(timestamp, ZoneInfo(self.zone))
+        clock = local.strftime("%H:%M")
+        if self.start > self.end and clock < self.end:
+            return (local.date() - timedelta(days=1)).isoformat()
+        if clock >= self.start and (self.start > self.end or clock < self.end):
+            return local.date().isoformat()
+        return None
 
 
 class DeviceSettings(BaseModel):

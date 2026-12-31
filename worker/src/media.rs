@@ -64,6 +64,11 @@ async fn run(cmd: &mut Command, monitor: &Monitor, duration: f64) -> Result<()> 
     }
     suspend.wait_for(|paused| !*paused).await?;
     monitor.report.send_modify(|r| r.set_paused(false));
+    log::debug!(
+        "{}: launching {:?}",
+        monitor.report.borrow().lease,
+        cmd.as_std().get_program()
+    );
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -83,6 +88,7 @@ async fn run(cmd: &mut Command, monitor: &Monitor, duration: f64) -> Result<()> 
                 let pause = *suspend.borrow_and_update();
                 if let Some(pid) = child.id() {
                     crate::suspend::set(pid, pause)?;
+                    log::debug!("Process {pid}: suspended={pause}");
                     monitor.report.send_modify(|r| r.set_paused(pause));
                 }
             }
@@ -109,6 +115,7 @@ async fn run(cmd: &mut Command, monitor: &Monitor, duration: f64) -> Result<()> 
                             r.progress = progress;
                             r.detail = if r.phase == "audio" { "Extracting audio" } else { "Encoding video" }.into();
                             r.metrics = std::mem::take(&mut metrics);
+                            log::debug!("{}: {} {:.2}% {:?}", r.lease, r.phase, progress, r.metrics);
                         }),
                         _ => {}
                     }
@@ -130,6 +137,10 @@ async fn run(cmd: &mut Command, monitor: &Monitor, duration: f64) -> Result<()> 
         }
     }
     let status = child.wait().await?;
+    log::debug!(
+        "{}: child exited with {status}",
+        monitor.report.borrow().lease
+    );
     ensure!(status.success(), "{status}: {tail}");
     Ok(())
 }
@@ -346,6 +357,7 @@ pub async fn execute(job: Value, monitor: &Monitor) -> Result<()> {
                     r.progress = i as f64 * 100. / files.len() as f64;
                     r.seconds = completed_seconds;
                     r.detail = format!("Photo {} of {}", i + 1, files.len());
+                    log::debug!("{}: {} ({:.2}%)", r.lease, r.detail, r.progress);
                 });
                 let start = monitor.report.borrow().elapsed();
                 run(&mut cmd, monitor, 0.).await?;

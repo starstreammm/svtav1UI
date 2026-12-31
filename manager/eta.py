@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import logging
 import math
 import tempfile
 from collections import defaultdict
@@ -10,6 +9,8 @@ from pathlib import Path
 from statistics import fmean
 
 from catboost import CatBoostError, CatBoostRegressor
+
+from .logs import log
 
 FAMILIES = {
     "video": "svtav1",
@@ -126,7 +127,7 @@ class Estimator:
                     else float(data)
                 )
             except (ValueError, CatBoostError):
-                logging.exception("Rebuilding unreadable ETA model %s", key)
+                log.warning("Rebuilding unreadable ETA model %s", key, exc_info=True)
                 continue
             self.models[key] = model
             self.counts[key] = row["count"]
@@ -207,7 +208,7 @@ class Estimator:
         key = estimate["family"], estimate["provider"]
         if photo_task is not None:
             if len(seconds) != len(photo_task["input"]):
-                logging.warning("Skipping incomplete photo timings from worker %s", device)
+                log.warning("Skipping incomplete photo timings from worker %s", device)
                 return
             # Reuse the benchmark captured at dispatch, not a later inventory reading.
             samples = photo_features(photo_task, estimate["benchmark"])
@@ -252,9 +253,10 @@ class Estimator:
                 "SELECT * FROM model_history WHERE family=? AND provider=?", key
             ).fetchall()
             try:
+                log.debug("Training ETA model %s with %d observations", key, count)
                 model, blob = await asyncio.to_thread(fit, rows)
             except Exception:
-                logging.exception("Training failed for %s; retaining previous estimates", key)
+                log.exception("Training failed for %s; retaining previous estimates", key)
                 continue
             self.models[key] = model
             self.counts[key] = count

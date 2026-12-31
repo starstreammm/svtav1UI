@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 
 from .const import VERSION
 from .fleet import Fleet
+from .logs import drain_logs, log
 from .models import (
     ApiPath,
     ApiSort,
@@ -38,8 +39,13 @@ from .path import (
 )
 from .probe import multivideo_args, probe_batch, probe_task
 from .queue import SETUP_PENDING, Queue, input_paths, outputs, sources, translation_task
-from .scheduler import placements, remaining, stage, stage_estimate
+from .scheduler import placements, remaining, stage, stage_estimate, task_id
 from .storage import waiting_table
+
+
+def report_loop_failure(task):
+    if not task.cancelled() and (error := task.exception()):
+        log.error("%s stopped unexpectedly", task.get_name(), exc_info=error)
 
 
 @asynccontextmanager
@@ -56,10 +62,16 @@ async def lifespan(app):
             seed(queue)
             queue.refresh()
         else:
-            tasks.append(asyncio.create_task(queue.maintain()))
-            tasks.append(asyncio.create_task(queue.estimator.train(queue.refresh)))
+            tasks.append(asyncio.create_task(queue.maintain(), name="Queue maintenance"))
+            tasks.append(
+                asyncio.create_task(queue.estimator.train(queue.refresh), name="ETA training")
+            )
+            for task in tasks:
+                task.add_done_callback(report_loop_failure)
+        log.info("Manager %s ready (log level %s)", VERSION, queue.system.log_level)
         yield
     finally:
+        log.info("Manager shutting down")
         await fleet.stop()
         tasks.extend(queue.background.values())
         tasks.extend(queue.checks.values())
@@ -67,6 +79,7 @@ async def lifespan(app):
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         queue.db.close()
+        await drain_logs()
 
 
 app = FastAPI(
@@ -310,12 +323,22 @@ async def configure(device: str, config: DeviceSettings):
             ) from error
     with queue.db:
         if not queue.db.execute(
-            """UPDATE devices SET config=?, paused=CASE WHEN paused=? THEN 0 ELSE paused END
+            """UPDATE devices SET config=?, paused=CASE WHEN paused=? THEN 0 ELSE paused END,
+                   llm_skip=CASE WHEN ? THEN llm_skip END
                WHERE id=? AND config=?""",
-            (config.model_dump_json(), SETUP_PENDING, device, row["config"]),
+            (
+                config.model_dump_json(),
+                SETUP_PENDING,
+                saved.llm_busy == config.llm_busy,
+                device,
+                row["config"],
+            ),
         ).rowcount:
-            raise HTTPException(409, "Device settings changed during verification. Reopen settings.")
+            raise HTTPException(
+                409, "Device settings changed during verification. Reopen settings."
+            )
     queue.refresh()
+    log.info("Saved settings for worker %s", device)
 
 
 def online_worker(device: str):
@@ -430,22 +453,38 @@ async def pause(device: str, paused: bool, mode: Literal["instant", "drain"] = "
     ):
         raise HTTPException(409, "Local translation cannot be suspended. Pause after current work.")
     queue.pause(device, 2 if instant else int(paused))
+    log.info("Worker %s: %s", device, f"paused ({mode})" if paused else "resumed")
     if instant and any(d["id"] == device for d in queue.virtual_devices()):
         queue.disconnect(device)
     queue.refresh()
 
 
 @api.post("/devices/{device}/pause-llm")
-async def pause_llm(device: str, until: int | None = None):
+async def pause_llm(
+    device: str, until: int | None = None, busy: Literal["resume", "restore"] | None = None
+):
+    if busy and until is not None:
+        raise ValueError("Choose either a busy time action or a pause deadline")
     if until is not None and not time() < until <= 253402300799:
         raise ValueError("Choose a future time")
     worker = next((d for d in queue.devices() if d["id"] == device), None)
     if not worker:
         raise HTTPException(404, "Unknown physical device")
-    if until and not worker["inventory"]["plugins"]:
+    if (until or busy) and not worker["inventory"]["plugins"]:
         raise HTTPException(409, "This device has no local LLM plugin.")
+    if busy and not worker["llm_busy_date"]:
+        raise HTTPException(409, "The device is outside its saved busy time.")
     with queue.db:
-        queue.db.execute("UPDATE devices SET llm_paused_until=? WHERE id=?", (until, device))
+        if busy == "resume":
+            # Resuming also lifts an overlapping one-time pause.
+            queue.db.execute(
+                "UPDATE devices SET llm_skip=?,llm_paused_until=NULL WHERE id=?",
+                (worker["llm_busy_date"], device),
+            )
+        elif busy == "restore":
+            queue.db.execute("UPDATE devices SET llm_skip=NULL WHERE id=?", (device,))
+        else:
+            queue.db.execute("UPDATE devices SET llm_paused_until=? WHERE id=?", (until, device))
 
 
 @api.post("/devices/{device}/stop")
@@ -509,6 +548,7 @@ async def revoke(device: str):
     queue.llm_batches.pop(device, None)
     queue.detached.discard(device)
     queue.refresh()
+    log.info("Removed worker %s", device)
 
 
 def display_photo_folder(paths):
@@ -516,22 +556,25 @@ def display_photo_folder(paths):
     return queue.system.display_path(folder, folder=True)
 
 
+def waiting_group_ids(rows, running):
+    media = set()
+    translations = {row["uid"] for row in running if row["type"] == "whisper_llm"}
+    for row in rows:
+        groups = translations if row["type"] == "llm" else media
+        groups.add(task_id(row))
+    return media, translations - media
+
+
 @api.get("/dashboard")
 async def dashboard():
-    media_count = queue.db.execute("SELECT COUNT(*) FROM waiting_media").fetchone()[0]
-    translation_count = queue.db.execute("SELECT COUNT(*) FROM waiting_llm").fetchone()[0]
-    waiting_groups = queue.db.execute(
-        """SELECT COUNT(*) FROM (
-               SELECT COALESCE(parent_uid,uid) FROM waiting_media
-               UNION SELECT parent_uid FROM waiting_llm WHERE parent_uid IS NOT NULL
-               UNION SELECT uid FROM jobs WHERE state='running' AND type='whisper_llm'
-           )"""
-    ).fetchone()[0]
+    waiting_rows = queue.db.execute("SELECT uid,parent_uid,type FROM waiting").fetchall()
+    running_rows = queue.rows("running")
+    media, translations = waiting_group_ids(waiting_rows, running_rows)
     failed_count = queue.db.execute(
         "SELECT COUNT(DISTINCT COALESCE(parent_uid,uid)) FROM jobs WHERE state='failed'"
     ).fetchone()[0]
     running = []
-    for row in queue.rows("running"):
+    for row in running_rows:
         task = json.loads(row["payload"])
         paths = sources(task)
         media_seconds = None
@@ -566,9 +609,9 @@ async def dashboard():
     return dict(
         devices=[d for d in queue.all_devices() if d["online"]],
         running=running,
-        waiting=media_count + translation_count,
-        waiting_groups=waiting_groups,
-        waiting_llm=translation_count,
+        waiting=len(waiting_rows),
+        waiting_groups=len(media),
+        waiting_llm=len(translations),
         failed=failed_count,
     )
 
@@ -774,16 +817,20 @@ def waiting_views(llm, grouped=False):
             else None,
         )
     unavailable = dict(device=None, worker_name=None, planned_eta=None, estimated_finish=None)
-    tasks = [
-        view(row) | forecast.get(row["uid"], unavailable)
-        for row in rows
-        if (row["type"] == "llm") == llm or (grouped and row["parent_uid"] is not None)
-    ]
     if not grouped:
-        return tasks
+        return [
+            view(row) | forecast.get(row["uid"], unavailable)
+            for row in rows
+            if (row["type"] == "llm") == llm
+        ]
+    media, translations = waiting_group_ids(rows, running)
+    groups = translations if llm else media
+    tasks = [
+        view(row) | forecast.get(row["uid"], unavailable) for row in rows if task_id(row) in groups
+    ]
     # A translation has no queue UID or estimate until the SRT is published.
     for row in running:
-        if row["type"] != "whisper_llm":
+        if row["type"] != "whisper_llm" or row["uid"] not in groups:
             continue
         translation = translation_task(json.loads(row["payload"]))
         tasks.append(
@@ -809,8 +856,8 @@ async def waiting(grouped: bool = False):
 
 
 @api.get("/task/waiting/llm")
-async def translations():
-    return waiting_views(True)
+async def translations(grouped: bool = False):
+    return waiting_views(True, grouped)
 
 
 @api.post("/task/waiting/sort")
@@ -819,7 +866,7 @@ async def reorder(data: ApiSort):
         items = dict(
             queue.db.execute(
                 """SELECT COALESCE(parent_uid,uid), MIN(sort) FROM waiting
-                   WHERE type!='llm' OR parent_uid IS NOT NULL GROUP BY COALESCE(parent_uid,uid)"""
+                   GROUP BY COALESCE(parent_uid,uid) HAVING MAX(type!='llm')"""
             )
         )
     else:
@@ -892,7 +939,7 @@ async def completed(grouped: bool = False):
         """SELECT uid,kind,result,parent_uid,device,worker_name,dispatch_eta,retry
            FROM jobs WHERE state='completed' ORDER BY finished DESC,uid DESC"""
     ).fetchall()
-    subtitles = {}
+    subtitles = None if grouped else {}
     tasks = []
     for row in rows:
         task = (
@@ -900,14 +947,15 @@ async def completed(grouped: bool = False):
             | execution(row)
             | dict(uid=row["uid"], group_uid=row["parent_uid"] or row["uid"])
         )
-        if row["kind"] == "whisper":
-            subtitles.setdefault(row["uid"], {})["whisper"] = task["output"]
-        elif row["kind"] == "llm" and row["parent_uid"] is not None:
-            subtitles.setdefault(row["parent_uid"], {})["llm"] = task["output"]
+        if subtitles is not None:
+            if row["kind"] == "whisper":
+                subtitles.setdefault(row["uid"], {})["whisper"] = task["output"]
+            elif row["kind"] == "llm" and row["parent_uid"] is not None:
+                subtitles.setdefault(row["parent_uid"], {})["llm"] = task["output"]
         tasks.append(task)
     for task, row in zip(tasks, rows, strict=True):
         if row["kind"] == "video":
-            task["subtitles"] = {} if grouped else subtitles.get(row["parent_uid"], {})
+            task["subtitles"] = {} if subtitles is None else subtitles.get(row["parent_uid"], {})
         task["display"] = display_paths(task, completed=True)
     return group_views(tasks) if grouped else tasks
 

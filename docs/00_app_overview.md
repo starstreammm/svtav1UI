@@ -74,7 +74,7 @@ See [AGENTS.md](../AGENTS.md) for contribution rules, data safety and the contra
 ## State boundaries
 
 - Browser storage holds UI preferences, not the authoritative queue.
-- The manager stores `queue-v8.sqlite3` and `authority.pem` in the volume mounted at `/app/manager/data`. Keep them private and back them up together. Invitations and active background tasks are in memory.
+- The manager stores `queue-v9.sqlite3` and `authority.pem` in the volume mounted at `/app/manager/data`. Keep them private and back them up together. Invitations and active background tasks are in memory.
 - Each worker owns its credentials and status files beside the executable or in `SVT_WORKER_DATA`. Model locations are worker-local. Only shared media paths use mapping rules.
 - The media share holds inputs, staging files and published outputs. Removing a history record does not remove a published file.
 

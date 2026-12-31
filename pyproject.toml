@@ -1,6 +1,6 @@
 [project]
 name = "svtav1ui"
-version = "5.0.0rc3"
+version = "5.1.0"
 description = "Distributed SVT-AV1 and subtitle task manager"
 readme = "README.md"
 authors = [
@@ -18,4 +18,9 @@ dependencies = [
     "pydantic>=2.10",
     "pypinyin>=0.55",
     "uvicorn>=0.34",
+]
+
+[dependency-groups]
+docker = [
+    "supervisor>=4.3",
 ]

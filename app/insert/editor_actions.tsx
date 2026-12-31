@@ -15,6 +15,7 @@ export function TaskSettingsStatus({ isError, onCancel }: { isError: boolean; on
 
 export default function EditorActions({
     editing,
+    retrying,
     busy,
     canSubmit,
     lock,
@@ -23,6 +24,7 @@ export default function EditorActions({
     children,
 }: {
     editing: boolean;
+    retrying?: boolean;
     busy: boolean;
     canSubmit: boolean;
     lock: string | null;
@@ -49,7 +51,7 @@ export default function EditorActions({
                 loading={busy}
                 loadingPosition="end"
             >
-                {editing ? "Save" : "Insert"}
+                {editing ? "Save" : retrying ? "Retry" : "Insert"}
             </Button>
         </DialogActions>
     );

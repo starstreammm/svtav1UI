@@ -32,6 +32,7 @@ export default function InsertLLMTaskDialog({
     const { data: health } = useHealthQuery(false);
     const workers = health?.llm_workers ?? [];
     const initialTask = edit_task ?? retry_task;
+    const retryUid = retry_task?.linked ? retry_task.uid : undefined;
     const { settings, isError: defaultsError } = useTaskSettings();
     const [overwriteDraft, setOverwrite] = useState(initialTask?.overwrite);
     const overwrite = overwriteDraft ?? settings?.overwrite;
@@ -98,14 +99,14 @@ export default function InsertLLMTaskDialog({
                               : getOutputPath(file[0], destLang),
                     },
                     edit_task?.uid,
-                    retry_task?.linked ? retry_task.uid : undefined,
+                    retryUid,
                 ),
             ),
         )
             .then((results) => {
-                if (edit_task) {
+                if (edit_task || retryUid) {
                     if (results[0].status === "fulfilled") {
-                        pushMsg("Translation task updated.", "success");
+                        pushMsg(retryUid ? "Stage requeued." : "Translation task updated.", "success");
                         onClose();
                     }
                     return;
@@ -127,13 +128,14 @@ export default function InsertLLMTaskDialog({
             .finally(() => setInserting(false));
     };
 
-    const cancel = edit_task && inserting ? undefined : onCancel;
+    const cancel = (edit_task || retryUid) && inserting ? undefined : onCancel;
+    const title = edit_task ? "Edit Task" : retryUid ? "Retry Translation" : "Add Translation Task(s)";
     return (
-        <EditorDialog title={edit_task ? "Edit Task" : "Add Translation Task(s)"} onClose={cancel}>
+        <EditorDialog title={title} onClose={cancel}>
             <EditorContent layout="translation">
                 <FileSelector
                     type="llm"
-                    locked={!!edit_task || !!retry_task?.linked}
+                    locked={!!edit_task || !!retryUid}
                     duplicatePath={duplicatePath}
                     disable_remove={retry_task ? 1 : 0}
                     files={files}
@@ -227,6 +229,7 @@ export default function InsertLLMTaskDialog({
             </EditorContent>
             <EditorActions
                 editing={!!edit_task}
+                retrying={!!retryUid}
                 busy={inserting}
                 canSubmit={canSubmit}
                 lock={lock}

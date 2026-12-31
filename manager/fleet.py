@@ -20,6 +20,7 @@ from google.protobuf.wrappers_pb2 import StringValue
 from pydantic import ValidationError
 
 from .const import DATA_PATH
+from .logs import log
 from .models import DeviceSettings, Enrollment, Heartbeat
 from .queue import OFFLINE, SETUP_PENDING
 
@@ -137,11 +138,13 @@ class Fleet:
         try:
             enrollment = Enrollment.model_validate_json(request.value)
         except ValidationError:
+            log.warning("Rejected malformed enrollment")
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Invalid enrollment")
         invite = self.pending_invite()
         if not invite or not secrets.compare_digest(
             invite.secret.encode(), enrollment.code.encode()
         ):
+            log.warning("Rejected invalid or expired pairing code")
             await context.abort(grpc.StatusCode.PERMISSION_DENIED, "Invalid or expired code")
         self.invitation = None
         device = invite.id
@@ -160,6 +163,7 @@ class Fleet:
             )
             credentials = self.credentials(device, contact, expires)
         self.queue.refresh()
+        log.info("Enrolled worker %s", device)
         return credentials
 
     async def authenticate(self, context, *, refresh=False):
@@ -176,10 +180,12 @@ class Fleet:
         if not row:
             await context.abort(grpc.StatusCode.NOT_FOUND, "Worker not registered. Pair again.")
         if serial not in (row["serial"], row["pending"]):
+            log.warning("Rejected replaced certificate for worker %s", device)
             await context.abort(grpc.StatusCode.PERMISSION_DENIED, "Certificate replaced")
         contact = int(time())
         if row["expires"] <= contact and not (refresh and row["approved_until"] > contact):
             if not row["requested"]:
+                log.warning("Worker %s requires confirmation after expiry", device)
                 with db:
                     db.execute("UPDATE device_auth SET requested=1 WHERE device=?", (device,))
             await context.abort(grpc.StatusCode.FAILED_PRECONDITION, "Confirm on the Device page")
@@ -190,6 +196,7 @@ class Fleet:
         expires = contact + self.queue.system.expiry_seconds
         with db:
             if refresh:
+                log.debug("Renewing credentials for worker %s", device)
                 # A stop belongs only to the current connection, never a later run.
                 self.queue.detached.discard(device)
                 stop = self.stops.get(device)
@@ -226,6 +233,7 @@ class Fleet:
         try:
             beat = Heartbeat.model_validate_json(request.value)
         except ValidationError as error:
+            log.warning("Rejected malformed heartbeat")
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(error))
         device, timing = await self.authenticate(context)
         stop = self.stops.get(device)
@@ -279,6 +287,7 @@ class Fleet:
             server.add_secure_port(address, creds)
             await server.start()
             self.servers.append(server)
+            log.debug("Fleet listening on %s for %s", address, ", ".join(methods))
 
     async def stop(self):
         for server in self.servers:

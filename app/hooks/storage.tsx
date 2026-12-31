@@ -1,16 +1,5 @@
 import { useEffect, useState } from "react";
 
-// Path preferences now live on the manager. Never import another manager's paths.
-if (typeof window !== "undefined") {
-    try {
-        for (const key of ["inputPath", "outputPath", "multi-outputPath"]) {
-            localStorage.removeItem(key);
-        }
-    } catch (error) {
-        console.warn("Could not remove old path preferences", error);
-    }
-}
-
 export default function useLocalStorage<T>(key: string, defaultValue: T) {
     const [state, setState] = useState<T>(() => {
         if (typeof window === "undefined") return defaultValue;

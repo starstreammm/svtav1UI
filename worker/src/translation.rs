@@ -2,6 +2,7 @@
 //! without ever reaching a token callback, so cancellation must not depend on it.
 use crate::{media::EXECUTION, Dialogue, Monitor};
 use anyhow::{bail, Context, Result};
+use log::debug;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -89,8 +90,15 @@ struct Inference {
 impl Inference {
     async fn start() -> Result<Self> {
         let exclusive = EXECUTION.write().await;
-        let mut child = Command::new(std::env::current_exe()?)
-            .arg("--inference-child")
+        debug!("Starting local inference");
+        let mut command = Command::new(std::env::current_exe()?);
+        command.arg("--inference-child");
+        if log::log_enabled!(log::Level::Debug) {
+            command.arg("--debug");
+        } else {
+            command.stderr(Stdio::null());
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -110,11 +118,12 @@ impl Inference {
         self.child.stdin.as_mut().unwrap().write_all(&line).await?;
         while let Some(line) = self.events.next_line().await? {
             let Some((_, line)) = line.split_once('\x1e') else {
-                eprintln!("{line}");
+                debug!("{line}");
                 continue;
             };
             match serde_json::from_str(&line).context("Invalid local inference response")? {
                 Event::RequestLoad => {
+                    debug!("Requesting permission to load the local model");
                     let (tx, rx) = oneshot::channel();
                     monitor.load.send(tx).await.context("Worker stopped")?;
                     let grant = format!("{}\n", rx.await?);
@@ -183,12 +192,12 @@ pub async fn unload(batch: &mut Option<Batch>) {
     };
     // Child::wait closes stdin. Allow a normal unload on EOF before forcing exit.
     match time::timeout(Duration::from_millis(500), process.child.wait()).await {
-        Ok(Ok(status)) if !status.success() => eprintln!("Local inference exited: {status}"),
+        Ok(Ok(status)) if !status.success() => debug!("Local inference exited: {status}"),
         Ok(Ok(_)) => {}
-        Ok(Err(error)) => eprintln!("Waiting for local inference: {error}"),
+        Ok(Err(error)) => debug!("Waiting for local inference: {error}"),
         Err(_) => {
             if let Err(error) = process.child.kill().await {
-                eprintln!("Stopping local inference: {error}");
+                debug!("Stopping local inference: {error}");
             }
         }
     }

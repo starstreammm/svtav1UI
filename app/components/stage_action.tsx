@@ -31,7 +31,7 @@ export default function StageAction<T extends ApiWaiting | ApiFailed>({
     }
     const [part] = parts;
     const reason = lock?.(part);
-    const label = action + " task";
+    const label = action === "Retry" && part.linked ? `Retry ${stageLabel(part)}` : action + " task";
     return (
         <Tooltip title={reason ?? label}>
             <span>

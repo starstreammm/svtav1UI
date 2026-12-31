@@ -8,12 +8,16 @@ COPY build/ffmpeg/arm/ /
 
 FROM media-${TARGETARCH} AS media
 
-FROM debian:trixie-slim AS worker
-ARG TARGETARCH
+FROM debian:trixie-slim AS worker-init
 RUN apt-get update && apt-get install -y --no-install-recommends tini \
     && rm -rf /var/lib/apt/lists/*
-ENV SVT_WORKER_DATA=/var/lib/svt-worker
+
+# The native worker needs glibc and libgcc; FFmpeg is static.
+FROM gcr.io/distroless/cc-debian13 AS worker
+ARG TARGETARCH
+ENV SVT_WORKER_DATA=/var/lib/svt-worker PATH="/usr/local/bin:/usr/bin:/bin"
 WORKDIR /var/lib/svt-worker
+COPY --from=worker-init /usr/bin/tini /usr/bin/tini
 COPY --from=media /ffmpeg /usr/local/bin/ffmpeg
 COPY --chmod=755 build/worker/${TARGETARCH}/svt-worker /usr/local/bin/svt-worker
 VOLUME ["/var/lib/svt-worker"]
@@ -25,15 +29,19 @@ WORKDIR /app
 
 FROM python-base AS manager-deps
 COPY pyproject.toml uv.lock ./
+# ETA training and prediction use CatBoost without plots or graph rendering.
 RUN pip install --no-cache-dir uv \
-    && uv sync --locked --no-dev --no-cache --no-install-project
+    && uv export --locked --no-dev --group docker --no-emit-project \
+        --prune graphviz --prune matplotlib --prune plotly > requirements.txt \
+    && uv venv \
+    && uv pip sync --no-cache --require-hashes requirements.txt
 
 FROM python-base AS manager
 # CatBoost publishes glibc wheels for amd64 and arm64.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    nginx libnginx-mod-stream supervisor tini libgomp1 \
+    nginx libnginx-mod-stream tini libgomp1 \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=manager-deps /app/.venv /app/.venv
+COPY --from=manager-deps --exclude=**/tests /app/.venv /app/.venv
 COPY --from=media /ffprobe /usr/local/bin/ffprobe
 ENV PATH="/app/.venv/bin:$PATH" SVT_BEHIND_NGINX=1
 COPY manager/*.py ./manager/
@@ -45,7 +53,7 @@ COPY docker/manager.ini /etc/supervisor.d/
 EXPOSE 38889/tcp 33300/tcp 33301/tcp
 VOLUME ["/app/manager/data"]
 STOPSIGNAL SIGTERM
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/bin/supervisord", "-c", "/etc/supervisord.conf"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/app/.venv/bin/supervisord", "-c", "/etc/supervisord.conf"]
 
 FROM manager AS aio
 ENV SVT_WORKER_DATA=/var/lib/svt-worker

@@ -2,13 +2,13 @@
 
 [Contents](00_app_overview.md) · [Routes](02_app_routes.md) · [Submission API](04_manager_http.md#submission-and-editing) · [Payloads](05_manager_models.md)
 
-Under **Add task**, **Video** supports both encoding and subtitle recognition. A new task starts with defaults; `retry_task` seeds a new submission from a failure; `edit_task` takes precedence and sends the waiting UID as `update`. `onClose` signals successful submission to the parent, while `onCancel` dismisses without that success action.
+Under **Add task**, **Video** supports both encoding and subtitle recognition. A new task starts with defaults. A standalone retry seeds a new submission from `retry_task`; a linked retry sends the failed stage’s UID as `retry_uid` and leaves completed stages alone. A waiting edit sends the `edit_task` UID as `update`. `onClose` signals successful submission to the parent, while `onCancel` dismisses without that success action.
 
 | Editor | Submission unit | Destination |
 | --- | --- | --- |
 | Video, separate outputs | One request per clip | Per-clip filename under the selected directory. |
 | Video, multi-in-one | One ordered array of compatible clips | One output based on the first clip's name. |
-| Subtitle generation | Video payload with type `whisper` or `whisper_llm` | Manager replaces the output suffix with `.<subtitle>.srt`. |
+| Subtitle-only generation | Video payload with type `whisper` or `whisper_llm` | Beside each input, replacing its extension with `.<subtitle>.srt`. A merged job uses the first input. |
 | Photos | One request for the batch | Directory plus each image's `output_name` and `.avif`. |
 | Translation | One request per SRT | Derived target-language path or edited destination. |
 
@@ -16,7 +16,7 @@ Under **Add task**, **Video** supports both encoding and subtitle recognition. A
 
 [EditorDialog, EditorContent and EditorSettings](../app/insert/editor_layout.tsx) lay out the task editors. Video uses three columns. Photos place outputs above settings beside the input list. Translation uses input and settings columns. The islands stack on narrow screens. Photo and translation editors share the scrollable Settings island. [TaskEditor](../app/insert/task_editor.tsx) opens the matching editor for a waiting edit or failed retry.
 
-[EditorActions](../app/insert/editor_actions.tsx) renders Cancel, Insert or Save, availability messages and the busy indicator. The same cancel handler controls the button and Escape. Video blocks dismissal during submission; photos and translation block it only while saving an edit. For new media tasks, `TaskSettingsStatus` shows loading or failure until [manager settings](02_app_routes.md#settings-helpers) are available.
+[EditorActions](../app/insert/editor_actions.tsx) renders Cancel and either Insert, Save or Retry, availability messages and the busy indicator. The same cancel handler controls the button and Escape. Video blocks dismissal during submission; photos and translation block it while saving an edit, and translation also blocks it during a linked retry. For new media tasks, `TaskSettingsStatus` shows loading or failure until [manager settings](02_app_routes.md#settings-helpers) are available.
 
 [models.tsx](../app/insert/models.tsx) defines the editor-only data:
 
@@ -48,6 +48,7 @@ Under **Add task**, **Video** supports both encoding and subtitle recognition. A
 
 - **Transcode worker** (also in Photos) and **Whisper worker** default to **Automatic**. A choice pins only that stage. **LLM worker** preselects the default as in Translate. Per-file language overrides determine which pins apply. Combined submissions appear as one task with separately editable recognition and video stages.
 - **Show AV1** controls which clips participate in validation, merge compatibility, output naming and submission. Hidden clips stay in the editor until cleared or closed.
+- **Generate Subtitles Only** disables folder selection and renaming, hides AV1 warnings and uses the input path as the manager’s naming base. For example, English recognition of `film.part1.mkv` produces `film.part1.en.srt`. Edits and retries of a linked subtitle stage instead keep the combined task’s saved output base. Switching back restores the video output controls.
 - `onCommit()` reads output paths from the active output component. A waiting edit or merged job sends a single payload. After a partial batch failure, the editor keeps failed and hidden clips and removes successful submissions.
 - Nested `onEnd()` clears busy state, navigates new submissions to the dashboard or retries to failures, and calls the parent success handler. Edits stay on the waiting page.
 

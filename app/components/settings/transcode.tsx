@@ -24,7 +24,7 @@ export function OutputPolicy({
             {!subtitleOnly && (
                 <SettingSwitch
                     title="Delete Source File"
-                    desc="Delete the source file after successful processing."
+                    desc="After successful processing, delete the source file and its immediate folder if empty."
                     checked={settings.delete_source}
                     onChange={(delete_source) => onChange({ ...settings, delete_source })}
                 />

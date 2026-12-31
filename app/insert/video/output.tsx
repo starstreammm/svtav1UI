@@ -78,7 +78,7 @@ export function SingleOutput({
                 gap: 1,
             }}
         >
-            <OutputTitle directory={directory} divider>
+            <OutputTitle directory={onlySubtitle ? null : directory} divider>
                 <RenameActions
                     getNames={() =>
                         files.map(({ info }) => {
@@ -167,7 +167,7 @@ export function MultiOutput({
 
     return (
         <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
-            <OutputTitle directory={directory} divider />
+            <OutputTitle directory={onlySubtitle ? null : directory} divider />
             <OutputItem
                 index={0}
                 file={{ info: files[0].info, args: args }}
@@ -225,21 +225,25 @@ function OutputItem({
     const defaultName = defaultStem(file.info.path);
     const [editingName, setEditingName] = useState(false);
     const [edit, setEdit] = useState(false);
-    const savedName = retryOutput?.slice(retryOutput.lastIndexOf("/") + 1);
-    const extension =
-        savedName === undefined
-            ? ".mp4"
-            : (savedName.match(/\.[^./]+$/)?.[0] ?? "");
-    const [name, setName] = useState(
-        savedName?.slice(0, savedName.length - extension.length) ?? defaultName,
-    );
+    const extension = retryOutput?.match(/\.mp4$/i)?.[0] ?? ".mp4";
+    const initialOutput = retryOutput ?? file.info.path;
+    const initialStem = defaultStem(initialOutput);
+    const [name, setName] = useState(initialStem);
     const outputStem = `${output}${output && !output.endsWith("/") ? "/" : ""}${name}`;
+    const subtitleFolder = initialOutput.slice(
+        0,
+        initialOutput.lastIndexOf("/") + 1,
+    );
+    const subtitleName = file.args.subtitle
+        ? `${initialStem}.${file.args.subtitle}.srt`
+        : `${initialStem}.srt`;
 
     useImperativeHandle(ref, () => ({
         name,
         setName,
         reset: () => setName(defaultName),
-        get: () => `${outputStem}${extension}`,
+        // The manager replaces the base path's extension with .<language>.srt.
+        get: () => (onlySubtitle ? initialOutput : `${outputStem}${extension}`),
     }));
 
     return (
@@ -262,7 +266,15 @@ function OutputItem({
                 >
                     File {String(index + 1).padStart(3, "0")}
                 </Typography>
-                {editingName ? (
+                {onlySubtitle ? (
+                    <Typography
+                        noWrap
+                        title={subtitleFolder + subtitleName}
+                        sx={{ fontWeight: 600 }}
+                    >
+                        {subtitleName}
+                    </Typography>
+                ) : editingName ? (
                     <TextField
                         autoFocus
                         variant="standard"

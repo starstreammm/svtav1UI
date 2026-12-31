@@ -28,19 +28,16 @@ export function PauseTimeDialog({
 }) {
     const action = useFleetAction();
     const saved = llm && !device.virtual ? device.llm_paused_until : device.deadline;
+    const skipped = llm && !device.virtual && device.llm_busy_skipped;
     const [value, setValue] = useState(() => (saved ? localTime(saved) : ""));
     const deadline = Date.parse(value) / 1000;
     const base = `devices/${device.id}/` + (llm ? "pause-llm" : "alarm");
-    const save = (when?: number) =>
-        action.mutate(
-            { path: base + (when ? `?${llm ? "until" : "deadline"}=${when}` : "") },
-            { onSuccess: onClose },
-        );
+    const save = (query = "") => action.mutate({ path: base + query }, { onSuccess: onClose });
 
     return (
         <ActionDialog open onClose={action.isPending ? undefined : onClose}>
             <DialogTitle>
-                {llm ? "Pause LLM until" : "Schedule a pause"} · {deviceName(device)}
+                {llm ? "Pause LLM task until" : "Schedule a pause"} · {deviceName(device)}
             </DialogTitle>
             <DialogContent>
                 <TextField
@@ -53,10 +50,18 @@ export function PauseTimeDialog({
                     onChange={(event) => setValue(event.target.value)}
                     helperText={
                         llm
-                            ? "Block new model loads until this time. A loaded model keeps translating until its queue is empty. Daily busy hours still apply."
+                            ? "Pause new model loads until this time. Loaded models keep translating. " +
+                              (skipped
+                                  ? "Busy time is skipped until the next scheduled window."
+                                  : "Daily busy hours still apply.")
                             : "Only tasks expected to finish by this time will start. If any are still running, the device waits for them to finish or be canceled before pausing."
                     }
                 />
+                {skipped && (
+                    <Button disabled={action.isPending} onClick={() => save("?busy=restore")}>
+                        Use saved busy time
+                    </Button>
+                )}
             </DialogContent>
             <DialogActions>
                 {saved && (
@@ -72,7 +77,7 @@ export function PauseTimeDialog({
                     variant="contained"
                     loading={action.isPending}
                     disabled={!(deadline > Date.now() / 1000)}
-                    onClick={() => save(deadline)}
+                    onClick={() => save(`?${llm ? "until" : "deadline"}=${deadline}`)}
                 >
                     Set
                 </Button>

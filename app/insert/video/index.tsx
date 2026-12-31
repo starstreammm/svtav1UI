@@ -112,6 +112,8 @@ export default function VideoInsertTaskDialog({
             : []
         : files.map((file) => file.args);
     const editArgs = (edit_task || retryUid) && taskArgs[0];
+    // Linked subtitles keep the combined submission's output base, even on retry.
+    const outputTask = config.only_subtitle && !initialTask?.linked ? undefined : initialTask;
     const llmWorkerId = config.llm_worker_id ?? data?.llm_default;
     const llmWorker = data?.llm_workers.find((worker) => worker.id === llmWorkerId);
     const hasSubtitles = taskArgs.some((args) => !!args.subtitle);
@@ -141,7 +143,7 @@ export default function VideoInsertTaskDialog({
                       : null) ??
                   (taskArgs.some((args) => args.tran) && !llmWorker ? "Choose an LLM worker." : null));
     const canSubmit =
-        !!directory.value &&
+        (config.only_subtitle || !!directory.value) &&
         files.length > 0 &&
         lock === null &&
         duplicatePath === undefined &&
@@ -243,8 +245,10 @@ export default function VideoInsertTaskDialog({
               onCancel();
           };
 
+    const retryTitle = subtitlesOnly ? "Retry Subtitle" : "Retry Video";
+    const title = edit_task ? "Edit Task" : retryUid ? retryTitle : "Add Video Task(s)";
     return (
-        <EditorDialog title={edit_task ? "Edit Task" : "Add Video Task(s)"} onClose={cancel}>
+        <EditorDialog title={title} onClose={cancel}>
             <EditorContent layout="video">
                 <FileSelector
                     type="video"
@@ -283,7 +287,7 @@ export default function VideoInsertTaskDialog({
                                 files={files}
                                 args={multiTaskArgs}
                                 setArgs={setMultiTaskArgs}
-                                retryOutput={initialTask?.output}
+                                retryOutput={outputTask?.output}
                                 onlySubtitle={config.only_subtitle}
                                 settings={settings}
                                 ref={outputRef}
@@ -292,7 +296,7 @@ export default function VideoInsertTaskDialog({
                     ) : (
                         <SingleOutput
                             directory={directory}
-                            retryTask={initialTask}
+                            retryTask={outputTask}
                             files={files}
                             setFiles={setFiles}
                             settings={settings}
@@ -341,6 +345,7 @@ export default function VideoInsertTaskDialog({
             </EditorContent>
             <EditorActions
                 editing={!!edit_task}
+                retrying={!!retryUid}
                 busy={inserting}
                 canSubmit={canSubmit}
                 lock={lock}

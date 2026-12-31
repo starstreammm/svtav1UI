@@ -60,12 +60,7 @@ export default function TaskDetails({ task }: { task: TaskInfo | ApiCompleted })
                             <ImageArgsComponent args={task.args} />
                         </>
                     ) : (
-                        <>
-                            <MediaInfo file={task.output} />
-                            {Object.values(task.subtitles).map((path) => (
-                                <TaskPath key={path} path={path} />
-                            ))}
-                        </>
+                        <MediaInfo file={task.output} />
                     )
                 }
                 encoding={task.type === "video" && <VideoArgsComponent task={task.args} />}

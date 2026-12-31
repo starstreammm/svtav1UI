@@ -1,8 +1,10 @@
+import re
 from typing import Literal
 from pathlib import Path
 
 # Constants
-VERSION = "5.0.0-rc3"
+VERSION = "5.1.0"
+STAGING_NAME = re.compile(r"svt-[0-9a-f]{32}-[0-9]+\.part\.[^.]+")
 
 ImageSuffixs = [
     ".jpg",

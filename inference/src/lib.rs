@@ -73,7 +73,7 @@ pub fn discover() -> Result<HashMap<String, String>> {
                     plugins.insert(name.to_owned(), Box::leak(Box::new(plugin)));
                 }
                 Err(error) => {
-                    eprintln!("Cannot load {}: {error}", path.display());
+                    log::debug!("Cannot load {}: {error}", path.display());
                     continue;
                 }
             }
@@ -196,7 +196,7 @@ pub fn translate(
         .filter(|s| !s.trim().is_empty())
     {
         let mut fields = block.trim().splitn(3, '\n');
-        let index = fields.next().context("Missing index")?;
+        let index = fields.next().unwrap();
         let timing = fields
             .next()
             .filter(|s| s.contains("-->"))
@@ -208,7 +208,6 @@ pub fn translate(
         cues.push((index, timing, body));
     }
     ensure!(!cues.is_empty(), "Empty subtitle");
-    ensure!(!cancelled.load(Ordering::Acquire), "Cancelled");
     // Drop a different model before allocating its replacement. Only successful
     // generation returns the handle to the batch; errors unwind through Drop.
     let model = match cached

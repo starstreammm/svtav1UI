@@ -12,6 +12,8 @@ export interface Device {
     virtual: false;
     local_llm: boolean;
     llm_paused_until: number | null;
+    llm_busy_date: string | null;
+    llm_busy_skipped: boolean;
     llm_load_blocked: boolean;
     setup_pending: boolean;
     instant: boolean;

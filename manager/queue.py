@@ -1,9 +1,9 @@
 """SQLite mutations are serialized on the manager's single asyncio event loop."""
 
 import asyncio
+import errno
 import hashlib
 import json
-import logging
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -13,6 +13,7 @@ from time import time
 
 from . import scheduler, translation
 from .eta import Estimator
+from .logs import log, set_level
 from .storage import database, waiting_table
 from .models import DeviceSettings, SystemSettings, TranscodeSettings, TranslatorSettings
 from .probe import probe
@@ -27,9 +28,16 @@ def model_key(config):
     return config["backend"], config["llm_model"]
 
 
-def load_blocked(config, until, current):
-    return bool(
-        (until and current < until) or (config.llm_busy and config.llm_busy.contains(current))
+def llm_status(config, record, current):
+    until = record["llm_paused_until"]
+    paused = until is not None and current < until
+    busy_date = config.llm_busy.active_date(current) if config.llm_busy else None
+    skipped = busy_date is not None and busy_date == record["llm_skip"]
+    return dict(
+        llm_paused_until=until if paused else None,
+        llm_busy_date=busy_date,
+        llm_busy_skipped=skipped,
+        llm_load_blocked=paused or (busy_date is not None and not skipped),
     )
 
 
@@ -88,14 +96,17 @@ def translation_task(task):
 
 
 def staging(lease, destinations):
-    return [path.with_name(f".svt-{lease}-{i}{path.suffix}") for i, path in enumerate(destinations)]
+    # macOS SMB creates dotfiles with a persistent DOS hidden bit. Keep the media
+    # suffix last for FFmpeg and whisper-cli, but never create a hidden target.
+    return [
+        path.with_name(f"svt-{lease}-{i}.part{path.suffix}") for i, path in enumerate(destinations)
+    ]
 
 
 class Queue:
     def __init__(self, *, debug=False):
         self.debug = debug
         self.db = database(debug=debug)
-        self.estimator = Estimator(self.db)
         self.background = {}
         self.metrics = {}
         self.dialogues = {}
@@ -105,13 +116,22 @@ class Queue:
         self.checks = {}
         self.recheck = set()
         self.cleanup_pending = set()
-        saved = dict(self.db.execute("SELECT * FROM settings"))
+        saved = dict(
+            self.db.execute(
+                "SELECT name,value FROM settings WHERE name IN ('system','transcode','translator')"
+            )
+        )
         self.system = SystemSettings.model_validate_json(saved.get("system", "{}"))
+        set_level(self.system.log_level)
+        self.estimator = Estimator(self.db)
         self.transcode = TranscodeSettings.model_validate_json(saved.get("transcode", "{}"))
         self.translator = TranslatorSettings.model_validate_json(saved.get("translator", "{}"))
         with self.db:
+            # Only a heartbeat in this manager session establishes availability.
+            self.db.execute("UPDATE devices SET seen=0 WHERE seen!=0")
             self.update_expiry(self.system)
         for row in self.rows("running"):
+            log.warning("Recovering interrupted job %s after restart", row["uid"])
             self.recover(row)
         self.refresh()
 
@@ -131,6 +151,11 @@ class Queue:
             if name == "system":
                 self.update_expiry(value)
         setattr(self, name, value)
+        if name == "system":
+            set_level(value.log_level)
+            log.info("Saved system settings (log level %s)", value.log_level)
+        else:
+            log.info("Saved %s settings", name)
         if name == "translator":
             self.refresh()
         return value
@@ -151,13 +176,11 @@ class Queue:
 
         def view(r):
             config = DeviceSettings.model_validate_json(r["config"])
-            until = r["llm_paused_until"]
             return dict(
                 id=r["id"],
                 virtual=False,
                 config=config.model_dump(),
-                llm_paused_until=until if until and until > current else None,
-                llm_load_blocked=load_blocked(config, until, current),
+                **llm_status(config, r, current),
                 paused=bool(r["paused"]),
                 setup_pending=r["paused"] == SETUP_PENDING,
                 instant=r["paused"] == 2,
@@ -176,11 +199,7 @@ class Queue:
             )
 
         return [
-            view(r)
-            for r in self.db.execute(
-                """SELECT * FROM devices JOIN device_auth ON device=id
-                   WHERE inventory IS NOT NULL"""
-            )
+            view(r) for r in self.db.execute("SELECT * FROM devices JOIN device_auth ON device=id")
         ]
 
     def virtual_devices(self):
@@ -202,7 +221,8 @@ class Queue:
     def all_devices(self):
         return self.devices() + self.virtual_devices()
 
-    def llm_workers(self, devices, pool):
+    @staticmethod
+    def llm_workers(devices, pool):
         workers = []
         for device in devices:
             if "llm" not in pool[device["id"]]["kinds"]:
@@ -303,7 +323,12 @@ class Queue:
                         (update, update),
                     ).fetchone():
                         raise ValueError("This task already has a video stage")
-            return self.enqueue(task, priority, update)
+            uid = self.enqueue(task, priority, update)
+        action = (
+            "Retried" if retry_uid is not None else "Edited" if update is not None else "Queued"
+        )
+        log.info("%s %s job %s", action, task["type"], uid)
+        return uid
 
     def enqueue_pair(self, task, priority, update):
         """Queue both readers atomically. Only translation depends on the SRT."""
@@ -389,6 +414,7 @@ class Queue:
                 VALUES(?,?,?,?,?,?,?,?)""",
             (uid, task_type, json.dumps(task), order, priority, eta, plans, parent_uid),
         )
+        log.debug("Job %s: queued %s, parent=%s, estimated %.1fs", uid, task_type, parent_uid, eta)
         return uid
 
     def claim(self, device):
@@ -442,6 +468,14 @@ class Queue:
                 ),
             )
             self.db.execute(f"DELETE FROM {table} WHERE uid=?", (row["uid"],))
+        log.info(
+            "Job %s: assigned %s to %s (attempt %s)",
+            row["uid"],
+            kind,
+            device,
+            row["retry"] + 1,
+        )
+        log.debug("Job %s: lease %s, estimated %.1fs", row["uid"], lease, scheduler.duration(plan))
         return self.db.execute("SELECT * FROM jobs WHERE lease=?", (lease,)).fetchone()
 
     def assignment(self, task, kind, lease, config):
@@ -490,6 +524,7 @@ class Queue:
             self.fail(row, f"Worker cannot read input: {remote.error}", retry=False)
             return
         if lease not in self.checks:
+            log.debug("Job %s: requesting manager and worker input checksums", row["uid"])
             self.checks[lease] = asyncio.create_task(self.hash_inputs(row))
         local = self.checks[lease]
         assignment = json.loads(row["assignment"])
@@ -512,6 +547,7 @@ class Queue:
                 "UPDATE jobs SET phase=?,started=?,detail='Starting' WHERE lease=?",
                 (phase, time(), lease),
             )
+        log.debug("Job %s: %d inputs matched, dispatching %s", row["uid"], len(paths), phase)
         reply["job"] = assignment
 
     def heartbeat(self, device, beat):
@@ -535,6 +571,11 @@ class Queue:
             )
         if beat.inventory:
             self.recheck.discard(device)
+            log.debug("Worker %s: updated inventory", device)
+        if beat.offline:
+            log.info("Worker %s disconnected", device)
+        elif not record["seen"] or time() - record["seen"] >= OFFLINE:
+            log.info("Worker %s connected", device)
         if beat.inventory or not record["seen"] or beat.offline:
             self.refresh()
         if beat.offline or (record["seen"] and time() - record["seen"] >= OFFLINE):
@@ -548,6 +589,7 @@ class Queue:
         for report in beat.reports:
             row = running.get(report.lease)
             if not row or row["phase"] == "checking":
+                log.debug("Worker %s: cancelling stale %s report", device, report.phase)
                 if report.phase == "llm":
                     self.llm_batches.pop(device, None)
                 cancel.append(report.lease)
@@ -565,12 +607,28 @@ class Queue:
                 del running[report.lease]
                 cancel.append(report.lease)
             else:
+                if (
+                    report.state == "done"
+                    or report.phase != row["phase"]
+                    or report.progress != row["progress"]
+                    or report.detail != row["detail"]
+                ):
+                    log.debug(
+                        "Job %s: %s %.2f%% after %.1fs, %r, metrics=%s",
+                        row["uid"],
+                        report.phase,
+                        report.progress,
+                        report.seconds,
+                        report.detail,
+                        report.metrics,
+                    )
                 if row["kind"] == "llm" and report.request_load and report.state == "running":
                     # The child has parsed the input and found no matching cached handle.
                     self.llm_batches[device] = None
                     config = DeviceSettings.model_validate_json(record["config"])
                     current = time()
-                    if load_blocked(config, record["llm_paused_until"], current):
+                    if llm_status(config, record, current)["llm_load_blocked"]:
+                        log.debug("Job %s: deferring model load during busy window", row["uid"])
                         self.recover(row)
                         self.llm_batches.pop(device, None)
                         cancel.append(report.lease)
@@ -578,6 +636,7 @@ class Queue:
                         continue
                     # Busy windows change only at a minute boundary. Never reuse a late grant.
                     load_for_ms = int((60 - current % 60) * 1000)
+                    log.debug("Job %s: granted model load for %d ms", row["uid"], load_for_ms)
                 if row["kind"] == "llm" and (report.dialogue or report.state == "done"):
                     assignment = json.loads(row["assignment"])
                     self.llm_batches[device] = model_key(assignment["config"])
@@ -631,7 +690,7 @@ class Queue:
             config = DeviceSettings.model_validate_json(record["config"])
             assigned = json.loads(missing["assignment"])["config"]
             cached = self.llm_batches.get(device) == model_key(assigned)
-            defer = not cached and load_blocked(config, record["llm_paused_until"], time())
+            defer = not cached and llm_status(config, record, time())["llm_load_blocked"]
         if record["paused"] or (missing and beat.inventory) or defer:
             if missing:
                 self.recover(missing)
@@ -647,6 +706,7 @@ class Queue:
         if row and row["phase"] == "checking":
             self.check_inputs(row, beat, reply)
         elif row:
+            log.debug("Job %s: resending assignment to %s", row["uid"], device)
             reply["job"] = json.loads(row["assignment"])
         return reply
 
@@ -703,20 +763,32 @@ class Queue:
                     row["parent_uid"],
                 ),
             )
+        log.info("Job %s: returned to waiting from %s", row["uid"], row["device"])
         self.cleanup(row)
 
-    def progress(self, lease, percent, detail):
+    def progress(self, row, percent, detail):
+        log.debug("Job %s: translation %.2f%%, %s", row["uid"], percent, detail)
         with self.db:
             self.db.execute(
                 "UPDATE jobs SET progress=?,detail=? WHERE lease=? AND state='running'",
-                (percent, detail, lease),
+                (percent, detail, row["lease"]),
             )
 
     def fail(self, row, error, retry=True):
-        errors = json.dumps(json.loads(row["errors"]) + [error])
+        errors = json.dumps(json.loads(row["errors"]) + [str(error)])
+        trace = error if isinstance(error, Exception) else None
         # Translation spends its retry budget on individual missing cues, never the job.
         if retry and row["kind"] != "llm":
             if row["retry"] < json.loads(row["payload"])["settings"]["retry"]:
+                log.warning(
+                    "Job %s on %s: %s failed, retrying (retry %s): %r",
+                    row["uid"],
+                    row["device"],
+                    row["phase"],
+                    row["retry"] + 1,
+                    error,
+                    exc_info=trace,
+                )
                 self.recover(row, errors)
                 return
         with self.db:
@@ -724,6 +796,17 @@ class Queue:
                 """UPDATE jobs SET state='failed',errors=?,finished=?,lease=NULL,assignment=NULL
                    WHERE lease=? AND state='running'""",
                 (errors, now().isoformat(), row["lease"]),
+            )
+        if error == "Cancelled":
+            log.info("Job %s cancelled", row["uid"])
+        else:
+            log.error(
+                "Job %s on %s: %s failed: %r",
+                row["uid"],
+                row["device"],
+                row["phase"],
+                error,
+                exc_info=trace,
             )
         self.cleanup(row)
 
@@ -746,7 +829,7 @@ class Queue:
             self.cleanup_pending.discard(path)
         except OSError:
             if path not in self.cleanup_pending:
-                logging.exception("Will retry removing staged output %s", path)
+                log.warning("Will retry removing staged output %s", path, exc_info=True)
                 self.cleanup_pending.add(path)
 
     def forget(self, row):
@@ -772,6 +855,7 @@ class Queue:
         )
         try:
             if provider:
+                log.debug("Job %s: reading subtitles for provider translation", row["uid"])
                 path = Path(task["input"])
                 try:
                     if not await asyncio.to_thread(path.is_file):
@@ -781,16 +865,22 @@ class Queue:
                     self.fail(row, f"Manager cannot read input: {error}", retry=False)
                     return
                 dialogue = self.dialogues[lease] = {}
-                await translation.translate(
-                    task,
-                    source,
-                    self.translator,
-                    self.transcode.retry,
-                    provider,
-                    staged[0],
-                    lambda p, d: self.progress(lease, p, d),
-                    dialogue,
-                )
+                try:
+                    await translation.translate(
+                        row["uid"],
+                        task,
+                        source,
+                        self.translator,
+                        self.transcode.retry,
+                        provider,
+                        staged[0],
+                        lambda p, d: self.progress(row, p, d),
+                        dialogue,
+                    )
+                except Exception as error:
+                    # Never store or log provider URLs or authorization headers.
+                    self.fail(row, translation.failure_reason(error))
+                    return
             seconds = report.seconds if report else time() - row["started"]
             with self.db:
                 self.db.execute(
@@ -799,8 +889,9 @@ class Queue:
                     (lease,),
                 )
             info = []
-            for temp, dest in zip(staged, destinations):
-                if dest.exists() and not overwrite:
+            for index, (temp, dest) in enumerate(zip(staged, destinations), 1):
+                log.debug("Job %s: validating output %d/%d", row["uid"], index, len(staged))
+                if not overwrite and dest.exists():
                     raise FileExistsError(str(dest))
                 if not temp.is_file() or temp.is_symlink() or not temp.stat().st_size:
                     raise ValueError(f"Missing or empty shared output: {temp}")
@@ -809,7 +900,8 @@ class Queue:
                     if kind == "video" and metadata.codec != "av1":
                         raise ValueError("Worker returned a non-AV1 video")
                     info.append(metadata.model_dump(mode="json") | {"path": str(dest)})
-            for temp, dest in zip(staged, destinations):
+            for index, (temp, dest) in enumerate(zip(staged, destinations), 1):
+                log.debug("Job %s: publishing output %d/%d", row["uid"], index, len(staged))
                 if overwrite:
                     os.replace(temp, dest)
                 else:
@@ -834,7 +926,7 @@ class Queue:
             elif kind == "video":
                 result["output"] = info[0]
             elif kind == "whisper":
-                result.update(input=list(map(str, sources(task))), args=task["args"]["subtitle"])
+                result.update(input=input_paths(task), args=task["args"]["subtitle"])
             with self.db:
                 self.db.execute(
                     "UPDATE jobs SET state='completed',assignment=NULL,result=?,finished=? WHERE lease=?",
@@ -842,11 +934,12 @@ class Queue:
                 )
                 args = task["args"]
                 if kind == "whisper" and args["tran"]:
-                    self.enqueue(
+                    child = self.enqueue(
                         translation_task(task),
                         args["tran_inmediate"],
                         parent_uid=row["uid"],
                     )
+                    log.info("Job %s: queued translation job %s", row["uid"], child)
                 plan = json.loads(row["estimate"])
                 if kind == "whisper":
                     self.estimator.record(row["device"], plan["audio"], report.audio_seconds)
@@ -866,22 +959,38 @@ class Queue:
                     )
                 deletions = self.source_cleanup(kind, task)
             self.forget(row)
+            log.info(
+                "Job %s: published %d outputs in %s",
+                row["uid"],
+                len(staged),
+                result["total_consumed"],
+            )
         except asyncio.CancelledError:
             self.recover(row)
             raise
         except Exception as error:
-            logging.exception("Job %s failed", row["uid"])
-            self.fail(row, str(error))
+            self.fail(row, error)
             return
         if kind != "llm" and any(
             (p.get("family"), p.get("provider")) in self.estimator.models for p in plan.values()
         ):
             self.refresh()
+        parents = set()
         for path in deletions:
             try:
                 path.unlink()
+                parents.add(path.parent)
+                log.debug("Job %s: deleted source %s", row["uid"], path)
             except OSError:
-                logging.exception("Could not delete source %s", path)
+                log.exception("Could not delete source %s", path)
+        # Check outer folders first so nested inputs cannot cause cascading removal.
+        for parent in sorted(parents, key=lambda folder: len(folder.parts)):
+            try:
+                await asyncio.to_thread(parent.rmdir)
+                log.debug("Job %s: removed empty source folder %s", row["uid"], parent)
+            except OSError as error:
+                if error.errno not in (errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT):
+                    log.exception("Could not remove source folder %s", parent)
 
     def source_cleanup(self, kind, task):
         """Pass a successful encode's deletion request to any remaining Whisper readers."""
@@ -943,6 +1052,11 @@ class Queue:
                         "SELECT seen FROM devices WHERE id=?", (row["device"],)
                     ).fetchone()
                     if not record or time() - record["seen"] >= OFFLINE:
+                        log.warning(
+                            "Lost contact with worker %s during job %s",
+                            row["device"],
+                            row["uid"],
+                        )
                         self.disconnect(row["device"])
             provider = translation.connection(self.translator)
             if self.translator.llm_type == "openai-api" and provider:

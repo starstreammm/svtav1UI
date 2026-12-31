@@ -6,7 +6,6 @@ interface VideoCompleted {
     type: "video";
     input: VideoInfo[];
     output: VideoInfo;
-    subtitles: Partial<Record<"whisper" | "llm", string>>;
     args: VideoTranscodeArgs;
 }
 

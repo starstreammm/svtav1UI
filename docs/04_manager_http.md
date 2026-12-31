@@ -36,7 +36,7 @@ A standalone translation needs no probe. Example body for `POST /web/task/submit
 | POST /web/health/recheck | `recheck` | Marks known devices for an asynchronous inventory refresh on heartbeat. Returns null, not new results. |
 | GET /web/settings/version | `version` | Manager version string. |
 | GET /web/settings/system | `system` | Fleet-wide `SystemSettings`. |
-| POST /web/settings/system | `save_system` | Replaces `SystemSettings` and recalculates unexpired worker deadlines from last contact. Returns the saved settings. |
+| POST /web/settings/system | `save_system` | Replaces `SystemSettings`, applies the manager log level immediately and recalculates unexpired worker deadlines from last contact. Returns the saved settings. |
 | GET /web/settings/transcode | `transcode` | Current `TranscodeSettings`. |
 | POST /web/settings/transcode | `save_transcode` | Replaces settings with the supplied `TranscodeSettings`; returns saved values. |
 | GET /web/settings/translator | `translator` | Current `TranslatorSettings` with a nonempty second credential segment masked. |
@@ -58,7 +58,7 @@ Settings writes are replacements, not patches. Omitted defaulted fields revert t
 | PUT /web/devices/{device} | `configure` | Body: `DeviceSettings`. New or changed mappings require [verification](07_fleet_protocol.md#mapping-checks) before any write. Unknown device → 404, offline/stopping or concurrent edit → 409, invalid folder or rule → 400/422, worker error → 502, three-second timeout → 504. The first successful save clears the setup pause; later edits preserve pause state. Returns null. |
 | POST /web/devices/{device}/confirm | `confirm` | Approves a requested expired identity for renewal for five minutes; no eligible request → 409. Returns null. |
 | POST /web/devices/{device}/pause | `pause` | Query `paused=true` or `paused=false` and optional `mode=drain` (default) or `mode=instant`. Any pause change during setup or instant pause during local inference → 409. |
-| POST /web/devices/{device}/pause-llm | `pause_llm` | Optional `until` in future Unix seconds blocks new local model loads until that instant; omit to clear. Unknown or virtual device → 404, setting without a local plugin → 409. |
+| POST /web/devices/{device}/pause-llm | `pause_llm` | Future Unix seconds `until` sets a one-time pause; no parameters clears it. Instead, `busy=resume` skips the current daily window and clears any one-time pause; `busy=restore` reinstates the window without changing a one-time pause. Unknown or virtual device → 404; setting without a local plugin or a busy action outside the window → 409. |
 | POST /web/devices/{device}/check | `check_tools` | Returns and saves `{ffmpeg, whisper, llm}` from the selected worker. Offline or stopping → 409, probe error → 502, ten-second timeout → 504. |
 | POST /web/devices/{device}/stop | `stop_worker` | Requests shutdown of an online background worker. Waits for its offline heartbeat, recovers unfinished leases and clears the alarm. Foreground, offline, stopping or reconnected → 409; no acknowledgment within 12 seconds → 504. |
 | POST /web/devices/{device}/offline | `offline` | Virtual devices only. Required boolean query `offline`; true recovers active leases, false re-enables dispatch. Clears the alarm. |
@@ -69,7 +69,7 @@ Both device types expose `online` and nullable `deadline`. Paired devices also r
 
 A paired device has `virtual: false`, `id`, `config`, `inventory`, `paused`, `online`, `last_contact`, `expires`, `expired`, `confirmation_required`, `presence` (nullable), `cpu` (percent) and `memory` (used bytes). Contact and expiry are Unix seconds. See [wire types](07_fleet_protocol.md) for inventory versus presence.
 
-`llm_paused_until` is the unexpired one-time cutoff in Unix seconds or null. `llm_load_blocked` is true during either that pause or the [daily window](05_manager_models.md). A matching resident model can still translate. Neither flag changes the device-wide `paused` state.
+`llm_paused_until` is the unexpired one-time cutoff in Unix seconds or null. `llm_busy_date` is the local start date (`YYYY-MM-DD`) of the current [daily window](05_manager_models.md), or null outside it. `llm_busy_skipped` indicates a skipped current window. `llm_load_blocked` is true during a one-time pause or an unskipped window. A matching resident model can still translate. These controls do not change the device-wide `paused` state.
 
 ## Filesystem and probing
 
@@ -103,7 +103,7 @@ A paired device has `virtual: false`, `id`, `config`, `inventory`, `paused`, `on
 
 | Method and path | Handler | Input → result |
 | --- | --- | --- |
-| GET /web/dashboard | `dashboard` | `{devices, running, waiting, waiting_groups, waiting_llm, failed}`: online devices, running stages, raw queued stage count, Waiting row count, queued translation count and failed group count. Linked translations also appear in Waiting. |
+| GET /web/dashboard | `dashboard` | `{devices, running, waiting, waiting_groups, waiting_llm, failed}`: online devices, running stages, raw queued stage count, Waiting row count, Translations row count and failed group count. Only the display counts include pending translations. |
 | GET /web/task/running | `running_details` | Query `uid`. Original submission for the running stage, without worker credentials, mapped paths or staging data. No longer running → 404. |
 | GET /web/task/running/dialogue | `running_dialogue` | Query `uid`. Running translation only; otherwise 404. Returns `null` before a preview arrives, then `{messages, output, buffered}` for the current exchange. Each message has `role` and `content`. With `buffered: true`, the provider returns whole replies and the latest complete pair is shown. No HTTP caching or dialogue history. |
 | POST /web/task/running/cancel | `cancel` | Query `uid`. Cancels background work or fails the lease without retry. Not running → 404. Returns null. |
@@ -118,7 +118,9 @@ A paired device has `virtual: false`, `id`, `config`, `inventory`, `paused`, `on
 | POST /web/task/failed/delete | `remove_failed` | Query `uid`. Deletes only a failed row; absent or other state is a no-op. Returns null. |
 | POST /web/task/{state}/clear | `clear` | `state` must be `failed` or `completed`. Deletes those database records, not media. Returns null. |
 
-**Grouped lists:** pass `grouped=true` to Waiting, Failed or Completed to get one row per `group_uid` in that state. The first stage carries the remaining stage records in `related`. Each keeps its own UID, paths and forecast or execution data. Waiting includes linked translations; while Whisper runs, a read-only `pending=true` translation uses the producer UID for display only. The Translations endpoint lists actual queued translations only. Failed tags use `kind`, not downstream requests. Grouped completed videos expose subtitle results as stages rather than duplicating them in `subtitles`.
+**Grouped lists:** pass `grouped=true` to either waiting endpoint, Failed or Completed to get one row per `group_uid` in that state. The first stage carries the remaining stage records in `related`. Each keeps its own UID, paths and forecast or execution data. Failed tags use `kind`, not downstream requests. Grouped completed videos expose subtitle results as stages rather than duplicating them in `subtitles`.
+
+Grouped Waiting includes a translation only alongside waiting media from its group. Grouped Translations lists the remaining translation-only groups. While Whisper runs, a read-only `pending=true` translation uses the producer UID for display only and follows the same rule. Without grouping, both endpoints return only actual queued stages of their respective types.
 
 For grouped sorting, set `grouped: true` and pass group IDs as `uid`, `last` and `next`. For deletion, repeat the `uid` query parameter for each displayed, non-pending stage. Only matching records in the selected state are removed. A stale waiting UID rolls back the entire deletion.
 

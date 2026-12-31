@@ -54,7 +54,7 @@ pub fn mapping_challenges(paths: &[PathBuf], id: &str) -> Result<()> {
                 file.disable_cleanup(true);
                 if let Err(error) = remove_challenge(&file, &token) {
                     if error.kind() != io::ErrorKind::NotFound {
-                        eprintln!(
+                        log::debug!(
                             "Cannot remove mapping challenge {}: {error}",
                             file.display()
                         );
@@ -247,7 +247,7 @@ async fn benchmark() -> f64 {
     match result {
         Ok(Ok(output)) if output.status.success() => start.elapsed().as_secs_f64(),
         _ => {
-            eprintln!("SVT benchmark unavailable; manager will use unknown cold-start duration");
+            log::debug!("SVT benchmark unavailable; manager will use unknown cold-start duration");
             0.
         }
     }
@@ -275,6 +275,7 @@ fn whisper_files() -> (Option<PathBuf>, String) {
 }
 
 pub async fn inventory(system: &System) -> Result<Value> {
+    log::debug!("Discovering hardware, FFmpeg, Whisper and inference plugins");
     let (ffmpeg, encoders, whisper, help, gpu, memory_info, files, plugins) = tokio::join!(
         inspect("ffmpeg", &["-version"]),
         inspect("ffmpeg", &["-hide_banner", "-encoders"]),
@@ -307,6 +308,11 @@ pub async fn inventory(system: &System) -> Result<Value> {
         0.
     };
     let npu = help.contains("-oved") && build.contains("openvino");
+    log::debug!(
+        "Inventory: SVT-AV1={}, benchmark={seconds:.2}s, Whisper={has_whisper}, plugins={}",
+        encoders.contains("libsvtav1"),
+        plugins.len()
+    );
     Ok(json!({
         "name":System::host_name().unwrap_or_else(|| "Worker".into()),
         "os":System::long_os_version().unwrap_or_default(),

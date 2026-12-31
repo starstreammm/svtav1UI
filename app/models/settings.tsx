@@ -3,7 +3,10 @@ export interface PrefixRule {
     find: string;
 }
 
+export const managerLogLevels = ["ERROR", "WARNING", "INFO", "DEBUG"] as const;
+
 export interface SystemSettings {
+    log_level: (typeof managerLogLevels)[number];
     prefix_mode: "longest first" | "manual";
     hidden_prefixes: PrefixRule[];
     expiry_hours: number;

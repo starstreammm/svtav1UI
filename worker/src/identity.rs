@@ -76,30 +76,25 @@ impl std::str::FromStr for Ports {
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 pub struct Timing {
-    pub last_contact: u64,
-    pub expires: u64,
+    last_contact: u64,
+    expires: u64,
 }
 
 #[derive(Deserialize, Serialize)]
 struct Issued {
-    #[serde(default)]
     id: String,
     cert: String,
     key: String,
-    #[serde(default)]
-    last_contact: u64,
-    #[serde(default)]
-    expires: u64,
+    #[serde(flatten)]
+    timing: Timing,
 }
 
 #[derive(Deserialize, Serialize)]
 pub struct Credentials {
     pub host: String,
-    #[serde(default)]
     pub ports: Ports,
     ca: String,
-    #[serde(default)]
-    ip: Option<IpAddr>,
+    ip: IpAddr,
     #[serde(flatten)]
     issued: Issued,
 }
@@ -111,16 +106,12 @@ struct State {
     timing: Timing,
 }
 
-pub fn path(extension: &str) -> Result<PathBuf> {
+fn path(extension: &str) -> Result<PathBuf> {
     let name = format!("svt-worker.{extension}");
     if let Some(dir) = std::env::var_os("SVT_WORKER_DATA") {
         return Ok(PathBuf::from(dir).join(name));
     }
     Ok(std::env::current_exe()?.with_file_name(name))
-}
-
-fn legacy_identity() -> Option<PathBuf> {
-    dirs::config_dir().map(|dir| dir.join("svt-worker/identity.json"))
 }
 
 pub fn lock() -> Result<Option<File>> {
@@ -140,11 +131,7 @@ pub fn lock() -> Result<Option<File>> {
 pub fn reset() -> Result<()> {
     let _guard = lock()?.context("Stop the running worker before resetting it")?;
     let mut files = Vec::new();
-    // Remove the fallback first so a partial reset cannot revive an older pairing.
-    for file in legacy_identity()
-        .into_iter()
-        .chain([path("state")?, path("log")?, path("json")?])
-    {
+    for file in [path("state")?, path("json")?] {
         if file
             .try_exists()
             .with_context(|| format!("Cannot inspect {}", file.display()))?
@@ -206,6 +193,7 @@ async fn connect(
         .await
         .map_err(|error| tonic::Status::unavailable(format!("Cannot resolve {host}: {error}")))?;
     for addr in addresses {
+        log::debug!("Connecting to manager at {addr}");
         let endpoint = Endpoint::from_shared(format!("https://{addr}"))?
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(5))
@@ -223,16 +211,9 @@ async fn connect(
 
 impl Credentials {
     pub fn load() -> Result<Option<Self>> {
-        let mut file = path("json")?;
+        let file = path("json")?;
         if !file.try_exists()? {
-            // Import an existing v5 identity on its first successful renewal.
-            let Some(legacy) = legacy_identity() else {
-                return Ok(None);
-            };
-            file = legacy;
-            if !file.try_exists()? {
-                return Ok(None);
-            }
+            return Ok(None);
         }
         Ok(Some(
             serde_json::from_slice(&fs::read(&file)?)
@@ -276,6 +257,7 @@ impl Credentials {
         );
         let inventory = device::inventory(&device::system()).await?;
         let (mut client, ip) = connect(host, ports.tls, &ca, None).await?;
+        log::debug!("Requesting enrollment");
         let request = json!({"code": secret, "inventory": inventory});
         let response = client
             .call("/svt.v5.Fleet/Enroll", request.to_string())
@@ -284,11 +266,11 @@ impl Credentials {
             host: host.to_owned(),
             ports,
             ca,
-            ip: Some(ip),
+            ip,
             issued: serde_json::from_str(&response)?,
         };
         auth.persist()?;
-        eprintln!(
+        log::debug!(
             "Paired worker {}. Save its initial settings on the Device page to start accepting tasks.",
             auth.issued.id
         );
@@ -298,7 +280,7 @@ impl Credentials {
     pub async fn client(&mut self) -> Result<Client> {
         let identity = Identity::from_pem(&self.issued.cert, &self.issued.key);
         let (client, ip) = connect(&self.host, self.ports.mtls, &self.ca, Some(identity)).await?;
-        self.ip = Some(ip);
+        self.ip = ip;
         Ok(client)
     }
 
@@ -309,10 +291,7 @@ impl Credentials {
             .call("/svt.v5.Fleet/Refresh", String::new())
             .await?;
         let issued: Issued = serde_json::from_str(&response)?;
-        ensure!(
-            self.issued.id.is_empty() || self.issued.id == issued.id,
-            "Worker ID changed"
-        );
+        ensure!(self.issued.id == issued.id, "Worker ID changed");
         self.issued = issued;
         self.persist()
     }
@@ -323,10 +302,7 @@ impl Credentials {
     }
 
     pub fn timing(&self) -> Timing {
-        Timing {
-            last_contact: self.issued.last_contact,
-            expires: self.issued.expires,
-        }
+        self.issued.timing
     }
 
     pub fn record(&self, status: &str, timing: Timing) -> Result<()> {
@@ -378,12 +354,7 @@ impl Credentials {
         };
         println!("State: {status}");
         println!("Host: {}", self.host);
-        println!(
-            "Host IP: {}",
-            self.ip
-                .map(|ip| ip.to_string())
-                .unwrap_or_else(|| "Unknown".into())
-        );
+        println!("Host IP: {}", self.ip);
         println!("TLS port: {}", self.ports.tls);
         println!("mTLS port: {}", self.ports.mtls);
         println!("Worker ID: {}", self.issued.id);

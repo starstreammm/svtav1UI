@@ -24,7 +24,7 @@ The WebUI is a client-rendered React Router app. [routes.ts](../app/routes.ts) m
 
 | Module and symbol | Contract |
 | --- | --- |
-| [storage.tsx](../app/hooks/storage.tsx) · `useLocalStorage<T>(key, defaultValue)` | Returns `[state, setState]`. Reads a JSON preference from local storage and saves changes. Removes the legacy input and output directory keys on startup; paths are no longer browser preferences. |
+| [storage.tsx](../app/hooks/storage.tsx) · `useLocalStorage<T>(key, defaultValue)` | Returns `[state, setState]`. Reads a JSON preference from local storage and saves changes. |
 | [health.ts](../app/hooks/health.ts) · `FunctionHealth`, `HealthResponse` | FunctionHealth maps capabilities to null or a blocking message. HealthResponse includes manager status, the default translation worker ID and configured LLM workers. |
 | `useHealthQuery(poll=true)` | Queries `/web/health` under `["health"]`. Optional three-second polling, no retries or focus refetch. |
 | `useFunctionHealth(activeOnly=false)` | Reads health without starting another polling loop. Provides blocking messages during loading/errors and marks translation as checking during settings saves. The sidebar passes `true` to require an active encoder for Photo and either an active encoder or a Whisper worker for Video. Translate allows offline and paused LLM workers. |
@@ -86,8 +86,8 @@ Use the [manager models](05_manager_models.md) for wire validation. TypeScript i
 | --- | --- |
 | [const.tsx](../app/models/const.tsx) | `UI_VERSION` identifies this client. `Language` maps codes to labels, `LanguageKey` is its key union and `Rotate` is the ordered transform label list. |
 | [task.tsx](../app/models/task.tsx) | `VideoInfo` and `ImageInfo` describe editor inputs; client ImageInfo includes task-only fields. `VideoTranscodeArgs`, `ImageTranscodeArgs` and `LLMTranslateArgs` describe options. `VideoTaskInfo`, `ImageTaskInfo` and `LLMTaskInfo` form submission bodies. |
-| [settings.tsx](../app/models/settings.tsx) | `SystemSettings` holds the fleet certificate limit and display prefix rules. `TranscodeSettings` includes task and encoder options. `TranslatorSettings` combines `WhisperSettings` and `LLMSettings`. `ApiPath` holds directory and file name lists. |
-| [waiting.tsx](../app/models/waiting.tsx) | `WaitingBase` adds UID, sort, ETA seconds, forecast worker and finish time, display paths, retries and errors. `ApiWaiting` combines those fields with the video, photo or translation submission. `TaskGroup` adds any related stages in the same state. |
+| [settings.tsx](../app/models/settings.tsx) | `SystemSettings` holds the manager log level, fleet certificate limit and display prefix rules. `TranscodeSettings` includes task and encoder options. `TranslatorSettings` combines `WhisperSettings` and `LLMSettings`. `ApiPath` holds directory and file name lists. |
+| [waiting.tsx](../app/models/waiting.tsx) | `WaitingBase` adds UID, stage estimate, forecast worker and finish time, display paths, retries and errors. `ApiWaiting` combines those fields with the video, photo or translation submission. `TaskGroup` adds any related stages in the same state. |
 | [failed.tsx](../app/models/failed.tsx) | `ApiFailed` adds UID, errors and time to the video, photo or translation submission. Failed translations have `type: "llm"`, SRT paths, languages and an optional worker ID. |
 | [duration.ts](../app/models/duration.ts) | `duration` formats seconds on the dashboard. `eta` also handles unknown estimates (a dash) on the dashboard and in task dialogs. |
 | [completed.tsx](../app/models/completed.tsx) | `ApiCompleted` discriminates `VideoCompleted`, `ImageCompleted`, `WhisperCompleted` and `LLMCompleted` by `type`. Their output shapes differ; see [history](04_manager_http.md#monitoring-queue-operations-and-history). |

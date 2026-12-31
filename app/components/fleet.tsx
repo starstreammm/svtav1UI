@@ -38,6 +38,8 @@ export function PauseButton({ device, onPauseLLM }: { device: FleetDevice; onPau
         );
     }
     const drainOnly = device.virtual || device.local_llm;
+    const busy = !device.virtual && device.llm_busy_date && !device.llm_busy_skipped;
+    const resumeLLM = () => action.mutate({ path: `devices/${device.id}/pause-llm?busy=resume` });
     return (
         <IconMenu
             label="Pause"
@@ -55,7 +57,11 @@ export function PauseButton({ device, onPauseLLM }: { device: FleetDevice; onPau
                 Pause now
             </MenuItem>
             <MenuItem onClick={() => change("drain")}>Pause after current work</MenuItem>
-            {onPauseLLM && <MenuItem onClick={onPauseLLM}>Pause LLM until…</MenuItem>}
+            {onPauseLLM && (
+                <MenuItem onClick={busy ? resumeLLM : onPauseLLM}>
+                    {busy ? "Resume LLM task" : "Pause LLM task until…"}
+                </MenuItem>
+            )}
         </IconMenu>
     );
 }

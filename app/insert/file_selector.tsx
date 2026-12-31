@@ -115,6 +115,7 @@ export default function FileSelector(props: FileSelectorProps) {
                             <FileSelectorItem
                                 key={task.info.path}
                                 type="video"
+                                onlySubtitle={props.config.only_subtitle}
                                 locked={locked}
                                 disable_remove={locked || index < props.disable_remove}
                                 info={task.info}
@@ -287,13 +288,13 @@ type FileSelectorItemProps = {
     | ({
           extend: string | null;
           setExtend: Dispatch<SetStateAction<string | null>>;
-      } & ({ type: "image"; info: ImageInfo } | { type: "video"; info: VideoInfo }))
+      } & ({ type: "image"; info: ImageInfo } | { type: "video"; info: VideoInfo; onlySubtitle: boolean }))
 );
 
 function FileSelectorItem(props: FileSelectorItemProps) {
     const name = props.path.split("/").pop();
     const warning =
-        props.type === "video" && props.info.codec === "av1"
+        props.type === "video" && !props.onlySubtitle && props.info.codec === "av1"
             ? "The original codec is AV1."
             : props.type === "image" && isAvif(props.info)
               ? "The original image is AVIF format."

@@ -35,6 +35,7 @@ export const defaultWhisperConfig = {
 } satisfies WhisperSettings;
 
 export const defaultSystemConfig = {
+    log_level: "ERROR",
     expiry_hours: 720,
     prefix_mode: "longest first",
     hidden_prefixes: [],

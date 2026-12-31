@@ -6,6 +6,20 @@ from pathlib import Path
 
 import httpx
 
+from .logs import log
+
+
+class TranslationError(ValueError):
+    """A translation diagnostic safe to display without provider credentials."""
+
+
+def failure_reason(error: Exception) -> str:
+    if isinstance(error, httpx.HTTPStatusError):
+        return f"Provider returned HTTP {error.response.status_code}"
+    if isinstance(error, (TranslationError, OSError)):
+        return str(error)
+    return type(error).__name__
+
 
 def connection(settings):
     parts = [part.strip() for part in (settings.llm_key or "").split(";")]
@@ -32,7 +46,7 @@ async def read_completion(response, messages, dialogue):
             break
         event = json.loads(data)
         if event.get("error"):
-            raise ValueError("Translation provider reported a streaming error")
+            raise TranslationError("Translation provider reported a streaming error")
         choices = event["choices"]
         if not choices:  # Usage-only events carry no text.
             continue
@@ -41,25 +55,27 @@ async def read_completion(response, messages, dialogue):
         if content:
             chunks.append(content)
         if choice.get("finish_reason") == "error":
-            raise ValueError("Translation provider stopped generation with an error")
+            raise TranslationError("Translation provider stopped generation with an error")
         if choice.get("finish_reason"):
             break
     else:
-        raise ValueError("Translation stream ended before completion")
+        raise TranslationError("Translation stream ended before completion")
     return "".join(chunks)
 
 
-async def translate(task, source, settings, retry, provider, output: Path, progress, dialogue):
+async def translate(uid, task, source, settings, retry, provider, output: Path, progress, dialogue):
     url, key, model = provider
     cues = [block.split("\n", 2) for block in re.split(r"\n[ \t]*\n+", source.strip())]
     if any(len(cue) != 3 or "-->" not in cue[1] for cue in cues):
-        raise ValueError("Expected an SRT file with numbered, timed cues")
+        raise TranslationError("Expected an SRT file with numbered, timed cues")
     args = task["args"]
     instruction = f"Translate from {args['original']} to {args['destination']}:\n"
     prompt = [msg.model_dump() for msg in settings.prompt]
     translated = []
     # Providers accept the flag directly, as a template argument, or both.
-    options = dict(stream=True, enable_thinking=False, chat_template_kwargs={"enable_thinking": False})
+    options = dict(
+        stream=True, enable_thinking=False, chat_template_kwargs={"enable_thinking": False}
+    )
     async with httpx.AsyncClient(timeout=120) as client:
 
         async def request(lines):
@@ -74,17 +90,21 @@ async def translate(task, source, settings, retry, provider, output: Path, progr
                 messages=messages,
             )
             while True:
+                log.debug("Job %s: requesting translation of %d cues", uid, len(lines))
                 async with client.stream(
                     "POST",
                     url.rstrip("/") + "/chat/completions",
                     headers={"Authorization": f"Bearer {key}"},
                     json={**body, **options},
                 ) as response:
+                    log.debug("Job %s: provider returned HTTP %d", uid, response.status_code)
                     if response.status_code in (400, 422):
                         error = await response.aread()
                         # Keep at least one explicit opt-out on every retry.
                         if "chat_template_kwargs" in options and "enable_thinking" in options:
-                            rejected = re.search(rb"\b(chat_template_kwargs|enable_thinking)\b", error)
+                            rejected = re.search(
+                                rb"\b(chat_template_kwargs|enable_thinking)\b", error
+                            )
                             if rejected:
                                 del options[rejected[1].decode()]
                                 continue
@@ -115,9 +135,10 @@ async def translate(task, source, settings, retry, provider, output: Path, progr
             for line in lines:
                 tag = f"[{start + 1}]"
                 text = results.get(tag)
-                for _ in range(retry):
+                for attempt in range(retry):
                     if text:
                         break
+                    log.debug("Job %s: retrying cue %s (%d/%d)", uid, tag, attempt + 1, retry)
                     text = (await request([line])).get(tag)
                 if text:
                     index, timing, _ = cues[start]
@@ -125,5 +146,9 @@ async def translate(task, source, settings, retry, provider, output: Path, progr
                 start += 1
             progress(start * 100 / len(cues), f"{start} / {len(cues)} cues")
     if not translated:
-        raise ValueError("No subtitle cues were translated")
+        raise TranslationError("No subtitle cues were translated")
+    if len(translated) < len(cues):
+        log.warning(
+            "Job %s: provider omitted %d cues after retries", uid, len(cues) - len(translated)
+        )
     output.write_text("\n\n".join(translated) + "\n", encoding="utf-8")
