@@ -13,6 +13,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         LazyLock, Mutex,
     },
+    time::{Duration, Instant},
 };
 
 type Handle = *mut c_void;
@@ -103,11 +104,18 @@ impl Model {
         Ok(())
     }
 
-    fn generate(&self, messages: &[Value], cancelled: &AtomicBool) -> Result<String> {
+    fn generate(
+        &self,
+        messages: &[Value],
+        cancelled: &AtomicBool,
+        preview: &(dyn Fn(&str) + Sync),
+    ) -> Result<String> {
         struct Stream<'a> {
             model: &'a Model,
             cancelled: &'a AtomicBool,
             bytes: Vec<u8>,
+            preview: &'a (dyn Fn(&str) + Sync),
+            last_preview: Instant,
         }
         unsafe extern "C" fn emit(ctx: Handle, bytes: *const u8, count: usize) -> i32 {
             let stream = &mut *ctx.cast::<Stream<'_>>();
@@ -119,6 +127,13 @@ impl Model {
                 stream
                     .bytes
                     .extend_from_slice(std::slice::from_raw_parts(bytes, count));
+                // Token pieces may split a UTF-8 character. Never show a partial one.
+                if stream.last_preview.elapsed() >= Duration::from_millis(200) {
+                    if let Ok(output) = std::str::from_utf8(&stream.bytes) {
+                        (stream.preview)(output);
+                        stream.last_preview = Instant::now();
+                    }
+                }
             }
             1
         }
@@ -127,6 +142,8 @@ impl Model {
             model: self,
             cancelled,
             bytes: Vec::new(),
+            preview,
+            last_preview: Instant::now(),
         };
         self.check(unsafe {
             (self.plugin.generate)(
@@ -144,7 +161,9 @@ pub fn translate(
     cached: &mut Option<Model>,
     job: &Value,
     cancelled: &AtomicBool,
+    before_load: impl FnOnce() -> Result<()>,
     progress: impl Fn(f64, String),
+    dialogue: impl Fn(&str, &str) + Sync,
 ) -> Result<()> {
     let config = &job["config"];
     let settings = &job["translator"];
@@ -158,6 +177,9 @@ pub fn translate(
     let limit = settings["max_input"]
         .as_u64()
         .context("Missing input limit")? as usize;
+    let retry = settings["retry"]
+        .as_u64()
+        .context("Missing cue retry limit")?;
     let tokens = settings["max_tokens"]
         .as_u64()
         .context("Missing token limit")? as u32;
@@ -195,7 +217,6 @@ pub fn translate(
     {
         Some(model) => model,
         None => {
-            progress(0., format!("Loading {backend}"));
             let handle = unsafe { (plugin.create)() };
             ensure!(!handle.is_null(), "Plugin initialization failed");
             let model = Model {
@@ -203,54 +224,68 @@ pub fn translate(
                 handle,
                 path,
             };
+            progress(0., format!("Loading {backend}"));
+            before_load()?;
             model.check(unsafe { (plugin.load)(handle, model.path.as_ptr()) })?;
             model
         }
     };
     model.check(unsafe { (plugin.configure)(model.handle, tokens, temperature) })?;
+    let prompt = settings["prompt"].as_array().context("Missing prompt")?;
+    let source = job["args"]["original"]
+        .as_str()
+        .context("Missing source language")?;
+    let target = job["args"]["destination"]
+        .as_str()
+        .context("Missing target language")?;
+    let instruction = format!("Translate from {source} to {target}:\n");
+    let request = |lines: &[String]| -> Result<HashMap<String, String>> {
+        ensure!(!cancelled.load(Ordering::Acquire), "Cancelled");
+        let mut messages = prompt.clone();
+        let content = format!("{instruction}{}", lines.join("\n"));
+        messages.push(json!({"role":"user","content":content}));
+        dialogue(&content, "");
+        let answer = model.generate(&messages, cancelled, &|output| dialogue(&content, output))?;
+        dialogue(&content, &answer);
+        let mut results = HashMap::new();
+        for line in answer.lines() {
+            if let Some((tag, text)) = line.trim().split_once(char::is_whitespace) {
+                results
+                    .entry(tag.to_owned())
+                    .or_insert_with(|| text.trim_start().to_owned());
+            }
+        }
+        Ok(results)
+    };
     progress(0., format!("Translating {} cues", cues.len()));
     let mut start = 0;
     let mut output = String::new();
     while start < cues.len() {
-        ensure!(!cancelled.load(Ordering::Acquire), "Cancelled");
         let mut lines = Vec::new();
         let mut length = 0;
-        for (_, _, body) in &cues[start..] {
-            let size = body.chars().count();
+        for (index, (_, _, body)) in cues.iter().enumerate().skip(start) {
+            let line = format!("[{}] {body}", index + 1);
+            let size = line.chars().count();
             if !lines.is_empty() && length + size > limit {
                 break;
             }
-            lines.push(body.as_str());
+            lines.push(line);
             length += size + 1;
         }
-        let mut messages = settings["prompt"]
-            .as_array()
-            .context("Missing prompt")?
-            .clone();
-        let content = format!(
-            "Translate from {} to {}. Use one translated line per input line, in order. No numbering.\n{}",
-            job["args"]["original"],
-            job["args"]["destination"],
-            lines.join("\n")
-        );
-        messages.push(json!({"role":"user","content":content}));
-        let answer = model.generate(&messages, cancelled)?;
-        // The v4 prompt requests this exact header before the first cue.
-        let answer = answer.trim();
-        let (header, body) = answer.split_once('\n').unwrap_or((answer, ""));
-        let text = if header.trim() == "Singal: yyytttqqq." {
-            body.trim_start()
-        } else {
-            answer
-        };
-        let translated: Vec<_> = text.lines().collect();
-        ensure!(
-            translated.len() == lines.len() && translated.iter().all(|s| !s.trim().is_empty()),
-            "Unexpected number of translated cues"
-        );
-        for line in translated {
-            let (index, timing, _) = &cues[start];
-            output += &format!("{index}\n{timing}\n{line}\n\n");
+        let mut results = request(&lines)?;
+        for line in &lines {
+            let tag = format!("[{}]", start + 1);
+            let mut text = results.remove(&tag);
+            for _ in 0..retry {
+                if text.is_some() {
+                    break;
+                }
+                text = request(std::slice::from_ref(line))?.remove(&tag);
+            }
+            if let Some(text) = text {
+                let (index, timing, _) = &cues[start];
+                output += &format!("{index}\n{timing}\n{text}\n\n");
+            }
             start += 1;
         }
         progress(
@@ -259,6 +294,7 @@ pub fn translate(
         );
     }
     ensure!(!cancelled.load(Ordering::Acquire), "Cancelled");
+    ensure!(!output.is_empty(), "No subtitle cues were translated");
     fs::File::create_new(
         job["targets"][0]
             .as_str()

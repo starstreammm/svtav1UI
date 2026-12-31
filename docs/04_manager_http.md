@@ -20,6 +20,7 @@ A standalone translation needs no probe. Example body for `POST /web/task/submit
 {
     "input": "/media/film.en.srt",
     "output": "/media/film.ja.srt",
+    "overwrite": false,
     "args": {
         "original": "en",
         "destination": "ja"
@@ -57,6 +58,7 @@ Settings writes are replacements, not patches. Omitted defaulted fields revert t
 | PUT /web/devices/{device} | `configure` | Body: `DeviceSettings`. New or changed mappings require [verification](07_fleet_protocol.md#mapping-checks) before any write. Unknown device → 404, offline/stopping or concurrent edit → 409, invalid folder or rule → 400/422, worker error → 502, three-second timeout → 504. The first successful save clears the setup pause; later edits preserve pause state. Returns null. |
 | POST /web/devices/{device}/confirm | `confirm` | Approves a requested expired identity for renewal for five minutes; no eligible request → 409. Returns null. |
 | POST /web/devices/{device}/pause | `pause` | Query `paused=true` or `paused=false` and optional `mode=drain` (default) or `mode=instant`. Any pause change during setup or instant pause during local inference → 409. |
+| POST /web/devices/{device}/pause-llm | `pause_llm` | Optional `until` in future Unix seconds blocks new local model loads until that instant; omit to clear. Unknown or virtual device → 404, setting without a local plugin → 409. |
 | POST /web/devices/{device}/check | `check_tools` | Returns and saves `{ffmpeg, whisper, llm}` from the selected worker. Offline or stopping → 409, probe error → 502, ten-second timeout → 504. |
 | POST /web/devices/{device}/stop | `stop_worker` | Requests shutdown of an online background worker. Waits for its offline heartbeat, recovers unfinished leases and clears the alarm. Foreground, offline, stopping or reconnected → 409; no acknowledgment within 12 seconds → 504. |
 | POST /web/devices/{device}/offline | `offline` | Virtual devices only. Required boolean query `offline`; true recovers active leases, false re-enables dispatch. Clears the alarm. |
@@ -66,6 +68,8 @@ Settings writes are replacements, not patches. Omitted defaulted fields revert t
 Both device types expose `online` and nullable `deadline`. Paired devices also report `background` (started with `-d`), `setup_pending`, `instant` and `local_llm`. Virtual devices return `{id, virtual: true, paused, online, offline, deadline, config: {alias, base_url, model}}` without the API key. They use the same pause and delete routes but no pairing or certificates.
 
 A paired device has `virtual: false`, `id`, `config`, `inventory`, `paused`, `online`, `last_contact`, `expires`, `expired`, `confirmation_required`, `presence` (nullable), `cpu` (percent) and `memory` (used bytes). Contact and expiry are Unix seconds. See [wire types](07_fleet_protocol.md) for inventory versus presence.
+
+`llm_paused_until` is the unexpired one-time cutoff in Unix seconds or null. `llm_load_blocked` is true during either that pause or the [daily window](05_manager_models.md). A matching resident model can still translate. Neither flag changes the device-wide `paused` state.
 
 ## Filesystem and probing
 
@@ -88,18 +92,20 @@ A paired device has `virtual: false`, `id`, `config`, `inventory`, `paused`, `on
 | POST /web/task/submit/llm | `submit_llm` | `LLMTaskInfo`; `update=<uid>`. Returns new or edited UID. No priority parameter. |
 
 - Optional `transcode_worker_id` (video/photo) and `whisper_worker_id` (recognition) restrict dispatch to a compatible worker; null means unrestricted. `llm_worker_id` pins a requested translation. Combined submissions return the recognition UID and queue a separate video UID in the same transaction. Edit each stage by its own UID.
-- Media inputs must be nonempty, existing and distinct after resolution. Destinations must be unique, separate from inputs, with existing parent directories. Existing outputs require overwrite permission. Media jobs carry their settings; standalone translation uses manager defaults.
+- Media inputs must be nonempty, existing and distinct after resolution. Destinations must be unique, separate from inputs, with existing parent directories. Existing outputs require overwrite permission. Media jobs carry their settings. Standalone translation accepts a top-level `overwrite` boolean, defaulting to the manager setting at submission. The manager checks that choice again at publication.
 - The required media `type` selects a [pipeline](06_manager_queue.md#what-done-means). Video stages require positive bitrate and MP4 output. Whisper requires `subtitle`; LLM variants also require a distinct `tran`. Every requested destination is checked.
 - For images, `output` is a directory. Each `output_name` must be nonblank and contain neither slash nor backslash. The manager appends `.avif`.
 - Translation requires an existing SRT input, a distinct SRT output and different languages. Optional top-level `worker_id` must identify a configured LLM worker from health. An omitted or null ID uses the default worker at enqueue time. Both local and virtual workers can be selected while offline or paused.
+- Both submission routes accept `retry_uid` instead of `update` to move a failed stage back to waiting with its original UID, group and a fresh retry budget. The WebUI uses this for linked stages.
 - An edit must target a waiting job in the same editor. Video pipeline options may change. Only images may change their input list. Edits retain queue position unless prioritized. Priority places the job ahead of the current first waiting item.
 
 ## Monitoring, queue operations and history
 
 | Method and path | Handler | Input → result |
 | --- | --- | --- |
-| GET /web/dashboard | `dashboard` | `{devices, running, waiting, failed}`: online devices (physical and virtual), running rows, and two counts across all kinds. |
+| GET /web/dashboard | `dashboard` | `{devices, running, waiting, waiting_groups, waiting_llm, failed}`: online devices, running stages, raw queued stage count, Waiting row count, queued translation count and failed group count. Linked translations also appear in Waiting. |
 | GET /web/task/running | `running_details` | Query `uid`. Original submission for the running stage, without worker credentials, mapped paths or staging data. No longer running → 404. |
+| GET /web/task/running/dialogue | `running_dialogue` | Query `uid`. Running translation only; otherwise 404. Returns `null` before a preview arrives, then `{messages, output, buffered}` for the current exchange. Each message has `role` and `content`. With `buffered: true`, the provider returns whole replies and the latest complete pair is shown. No HTTP caching or dialogue history. |
 | POST /web/task/running/cancel | `cancel` | Query `uid`. Cancels background work or fails the lease without retry. Not running → 404. Returns null. |
 | GET /web/task/waiting | `waiting` | Ordered video, image and Whisper views. |
 | GET /web/task/waiting/llm | `translations` | Ordered translation views. The two tables share only the UID sequence and ordering convention. |
@@ -112,7 +118,11 @@ A paired device has `virtual: false`, `id`, `config`, `inventory`, `paused`, `on
 | POST /web/task/failed/delete | `remove_failed` | Query `uid`. Deletes only a failed row; absent or other state is a no-op. Returns null. |
 | POST /web/task/{state}/clear | `clear` | `state` must be `failed` or `completed`. Deletes those database records, not media. Returns null. |
 
-**Running row:** `uid, type, device, worker_name, dispatch_eta, kind, phase, progress, detail, elapsed, eta, suspended, inputs, photo_folder, outputs, args, retry, error, media_seconds, metrics`. `media_seconds` is trimmed duration for video and recognition; `metrics` contains available live FFmpeg fields. Elapsed and remaining ETA are seconds (zero ETA means unavailable); paths are arrays of manager-side strings. `photo_folder` is the common source directory with System prefixes hidden for photos, otherwise null. Provider jobs use the selected virtual device ID or `manager` for a configured manager API connection.
+**Grouped lists:** pass `grouped=true` to Waiting, Failed or Completed to get one row per `group_uid` in that state. The first stage carries the remaining stage records in `related`. Each keeps its own UID, paths and forecast or execution data. Waiting includes linked translations; while Whisper runs, a read-only `pending=true` translation uses the producer UID for display only. The Translations endpoint lists actual queued translations only. Failed tags use `kind`, not downstream requests. Grouped completed videos expose subtitle results as stages rather than duplicating them in `subtitles`.
+
+For grouped sorting, set `grouped: true` and pass group IDs as `uid`, `last` and `next`. For deletion, repeat the `uid` query parameter for each displayed, non-pending stage. Only matching records in the selected state are removed. A stale waiting UID rolls back the entire deletion.
+
+**Running row:** `uid, group_uid, type, device, worker_name, dispatch_eta, kind, phase, progress, detail, elapsed, eta, suspended, inputs, photo_folder, outputs, args, retry, error, media_seconds, metrics`. `media_seconds` is trimmed duration for video and recognition; `metrics` contains available live FFmpeg fields. Elapsed and remaining ETA are seconds (zero ETA means unavailable); paths are arrays of manager-side strings. `photo_folder` is the common source directory with System prefixes hidden for photos, otherwise null. Provider jobs use the selected virtual device ID or `manager` for a configured manager API connection.
 
 **List rows:** `display.inputs` and `display.outputs` are compact path arrays with System prefixes hidden. Photo batches use the common source directory in all lists. Original paths are unchanged. Waiting rows include provisional `device`, `worker_name`, stage duration `planned_eta` in seconds and UTC `estimated_finish` (each nullable). History includes actual `device`, `worker_name`, `retry` and nullable `dispatch_eta` in seconds.
 

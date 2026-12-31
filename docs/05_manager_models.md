@@ -20,7 +20,7 @@
 | `VideoTranscodeArgs` | Required `pix_fmt`, `zscale`, nonnegative integer `video_br` and `audio_br` (bits/s). Defaults: `sar_fix=""`, `rotate=null` (0–6), `trim_start=0`, `trim_end=0` (strict nonnegative integer seconds), `subtitle=null`, `tran=null` (languages), `tran_inmediate=false` (prioritize chained translation; spelling is intentional on the wire). |
 | `VideoTaskInfo` | Required `type`: `video`, `whisper`, `whisper_video`, `whisper_llm` or `whisper_video_llm`. Ordered `input: VideoInfo[]`, destination `output`, `args: VideoTranscodeArgs`, `settings: TranscodeSettings`. Also used for Whisper-only jobs. |
 | `LLMTranslateArgs` | Source `original` and target `destination`, both `Language`. |
-| `LLMTaskInfo` | `type="llm"` by default. SRT paths `input` and `output`, plus `args: LLMTranslateArgs` and optional `worker_id` (null for the default worker). No embedded transcode settings. |
+| `LLMTaskInfo` | `type="llm"` by default. SRT paths `input` and `output`, plus `args: LLMTranslateArgs`, optional `worker_id` (null for the default worker) and optional `overwrite` (null uses the manager default at submission). No embedded transcode settings. |
 | `Message` | One prompt entry: `role` is `system`, `user` or `assistant`; `content` is a string. |
 
 Video and photo submissions accept nullable `transcode_worker_id`. Videos also accept `whisper_worker_id` and `llm_worker_id`. Each explicit ID must match an enabled stage and a configured worker with that capability. Null media IDs allow any eligible worker; null translation IDs use the default when translation enters its queue.
@@ -36,7 +36,7 @@ Video and photo submissions accept nullable `transcode_worker_id`. Videos also a
 | Field | Default | Meaning / range |
 | --- | --- | --- |
 | `overwrite`, `delete_source` | false, true | Overwriting is disabled. Successful video and photo jobs remove eligible sources by default. |
-| `retry` | 3 | Additional attempts, 0–8. |
+| `retry` | 3 | Additional attempts, 0–8. Media jobs retry the task. Translation uses the System value per missing cue, not per file. |
 | `preset`, `max_bitrate_mb` | 6, 88.8 | Video preset 0–12 and bitrate ceiling 0.1–338 Mbit/s. |
 | `overshoot_pct`, `undershoot_pct` | 100, 10 | Rate-control percentages, each 0–100. |
 | `minsection_pct`, `maxsection_pct` | 80, 6000 | Section limits, 0–100 and 0–10000 respectively. |
@@ -56,12 +56,14 @@ Video and photo submissions accept nullable `transcode_worker_id`. Videos also a
 | Translation | `default_worker_id` | null | The manager selects the first configured LLM worker when there is no valid default. Going offline or pausing does not clear it. |
 | Translation | `llm_type`, `llm_key` | `openai-api`, null | A configured connection adds the `manager` worker. The provider connection string is manager-only. |
 | Translation | `max_tokens`, `max_input` | 8000, 330 | Generation limit 500–32000 tokens and batch character budget 30–8000. A single cue is not split to fit. |
-| Translation | `prompt` | One system message | Startup and WebUI Reset use the v4.3.0 manager prompt. It requests line-by-line translation with a leading `Singal: yyytttqqq.` line. Both translation paths remove this header before counting cues. |
+| Translation | `prompt` | One system message | The default and WebUI Reset request one plain-text `[index] text` line per cue. Startup leaves saved prompts unchanged. |
 | Translation | `temperature` | 0.13 | Generation temperature 0–2. |
 
 ## Devices and path rewriting
 
 `DeviceSettings` defaults to empty strings for `alias`, `asr_model`, `vad_model`, `llm_model` and `backend`; `whisper_device="cpu"` (also `gpu` or `npu`), `mode="longest first"`, `rules=[]`. An empty `alias` displays the worker’s hostname. Model paths belong to the worker. The pause flag is stored separately.
+
+`llm_busy` defaults to null (off). Example: `{"start":"22:00","end":"07:00","zone":"Asia/Shanghai"}`. Times are distinct 24-hour `HH:MM` values in the saved IANA time zone. Start is inclusive, end exclusive; an earlier end falls on the next day. This window only blocks loading a local model.
 
 `Rule` requires `find` (1–1024 characters) and `replace`. Its `mode` defaults to `normal` (literal prefix) or can be `regular` (Python regex). `Rule.validate_pattern()` rejects slash-delimited global patterns and checks regex and replacement syntax.
 

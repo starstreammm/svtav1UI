@@ -1,14 +1,36 @@
 import { Box, Paper, Typography, Button, Switch, Tooltip } from "@mui/material";
+import AdjustRoundedIcon from "@mui/icons-material/AdjustRounded";
 import ReplayRoundedIcon from "@mui/icons-material/ReplayRounded";
 
 export function SettingsStatus({ name, isError }: { name: string; isError: boolean }) {
     return <Typography>{isError ? `${name} settings unavailable.` : "Loading settings…"}</Typography>;
 }
 
+export function FunctionStatus({
+    error,
+    offline,
+    tooltip,
+}: {
+    error: string | null;
+    offline?: string;
+    tooltip?: string;
+}) {
+    return (
+        <Tooltip title={tooltip} placement="top">
+            <Box role="status" sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                <AdjustRoundedIcon
+                    sx={{ color: error ? "error.main" : offline ? "text.secondary" : "success.main" }}
+                />
+                <Typography variant="body1">{error ?? offline ?? "Ready"}</Typography>
+            </Box>
+        </Tooltip>
+    );
+}
+
 interface SettingLabel {
     title: string;
     desc?: string;
-    layout?: "row" | "stacked" | "compact";
+    layout?: "row" | "stacked" | "compact" | "inline";
 }
 
 export function SettingItemFrame({
@@ -33,7 +55,9 @@ export function SettingItemFrame({
             }}
         >
             <Tooltip title={desc}>
-                <Typography variant="body1">{title}</Typography>
+                <Typography variant="body1" sx={{ whiteSpace: layout === "inline" ? "nowrap" : undefined }}>
+                    {title}
+                </Typography>
             </Tooltip>
             {children}
         </Box>
@@ -66,10 +90,12 @@ export function SettingSwitch({
 
 export function SettingTitleFrame({
     title,
+    summary,
     reset,
     children,
 }: {
     title: string;
+    summary?: React.ReactNode;
     reset?: () => void;
     children?: React.ReactNode;
 }) {
@@ -82,12 +108,17 @@ export function SettingTitleFrame({
                 justifyContent: "space-between",
                 gap: 2,
                 alignItems: "center",
-                flexWrap: "wrap",
+                flexWrap: summary ? "nowrap" : "wrap",
             }}
         >
-            <Typography component="h1" variant="h5" sx={{ fontWeight: 700 }}>
+            <Typography
+                component="h1"
+                variant="h5"
+                sx={{ fontWeight: 700, whiteSpace: summary ? "nowrap" : undefined }}
+            >
                 {title}
             </Typography>
+            {summary}
             {children}
             {reset && (
                 <Button variant="contained" onClick={reset} startIcon={<ReplayRoundedIcon />}>

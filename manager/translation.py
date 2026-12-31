@@ -1,5 +1,6 @@
 """Manager-only OpenAI-compatible translation. Never send API credentials to a device."""
 
+import json
 import re
 from pathlib import Path
 
@@ -13,49 +14,116 @@ def connection(settings):
     return None
 
 
-async def translate(task, source, settings, provider, output: Path, progress):
+async def read_completion(response, messages, dialogue):
+    response.raise_for_status()
+    if "text/event-stream" not in response.headers.get("content-type", "").lower():
+        await response.aread()
+        answer = response.json()["choices"][0]["message"]["content"]
+        dialogue.update(messages=messages, chunks=[answer], buffered=True)
+        return answer
+
+    chunks = []
+    dialogue.update(messages=messages, chunks=chunks, buffered=False)
+    async for line in response.aiter_lines():
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        event = json.loads(data)
+        if event.get("error"):
+            raise ValueError("Translation provider reported a streaming error")
+        choices = event["choices"]
+        if not choices:  # Usage-only events carry no text.
+            continue
+        choice = choices[0]
+        content = (choice.get("delta") or {}).get("content")
+        if content:
+            chunks.append(content)
+        if choice.get("finish_reason") == "error":
+            raise ValueError("Translation provider stopped generation with an error")
+        if choice.get("finish_reason"):
+            break
+    else:
+        raise ValueError("Translation stream ended before completion")
+    return "".join(chunks)
+
+
+async def translate(task, source, settings, retry, provider, output: Path, progress, dialogue):
     url, key, model = provider
     cues = [block.split("\n", 2) for block in re.split(r"\n[ \t]*\n+", source.strip())]
     if any(len(cue) != 3 or "-->" not in cue[1] for cue in cues):
         raise ValueError("Expected an SRT file with numbered, timed cues")
     args = task["args"]
-    instruction = (
-        f"Translate from {args['original']} to {args['destination']}. "
-        "Use one translated line per input line, in order. No numbering.\n"
-    )
+    instruction = f"Translate from {args['original']} to {args['destination']}:\n"
+    prompt = [msg.model_dump() for msg in settings.prompt]
+    translated = []
+    # Providers accept the flag directly, as a template argument, or both.
+    options = dict(stream=True, enable_thinking=False, chat_template_kwargs={"enable_thinking": False})
     async with httpx.AsyncClient(timeout=120) as client:
+
+        async def request(lines):
+            messages = prompt + [{"role": "user", "content": instruction + "\n".join(lines)}]
+            # Keep the last matching prompt/reply visible between non-streaming responses.
+            if not dialogue.get("buffered"):
+                dialogue.update(messages=messages, chunks=[])
+            body = dict(
+                model=model,
+                temperature=settings.temperature,
+                max_tokens=settings.max_tokens,
+                messages=messages,
+            )
+            while True:
+                async with client.stream(
+                    "POST",
+                    url.rstrip("/") + "/chat/completions",
+                    headers={"Authorization": f"Bearer {key}"},
+                    json={**body, **options},
+                ) as response:
+                    if response.status_code in (400, 422):
+                        error = await response.aread()
+                        # Keep at least one explicit opt-out on every retry.
+                        if "chat_template_kwargs" in options and "enable_thinking" in options:
+                            rejected = re.search(rb"\b(chat_template_kwargs|enable_thinking)\b", error)
+                            if rejected:
+                                del options[rejected[1].decode()]
+                                continue
+                        if "stream" in options and re.search(rb"\bstream(?:ing)?\b", error, re.I):
+                            del options["stream"]
+                            continue
+                    answer = await read_completion(response, messages, dialogue)
+                    break
+            results = {}
+            for line in answer.splitlines():
+                fields = line.strip().split(maxsplit=1)
+                if len(fields) == 2:
+                    results.setdefault(fields[0], fields[1])
+            return results
+
         start = 0
         while start < len(cues):
             lines = []
             length = 0
             for index in range(start, len(cues)):
-                line = " ".join(cues[index][2].splitlines())
+                body = " ".join(cues[index][2].splitlines())
+                line = f"[{index + 1}] {body}"
                 if lines and length + len(line) > settings.max_input:
                     break
                 lines.append(line)
                 length += len(line) + 1
-            response = await client.post(
-                url.rstrip("/") + "/chat/completions",
-                headers={"Authorization": f"Bearer {key}"},
-                json={
-                    "model": model,
-                    "temperature": settings.temperature,
-                    "max_tokens": settings.max_tokens,
-                    "messages": [msg.model_dump() for msg in settings.prompt]
-                    + [{"role": "user", "content": instruction + "\n".join(lines)}],
-                },
-            )
-            response.raise_for_status()
-            answer = response.json()["choices"][0]["message"]["content"].strip()
-            # The v4 prompt requests this exact header before the first cue.
-            header, _, body = answer.partition("\n")
-            if header.strip() == "Singal: yyytttqqq.":
-                answer = body.lstrip()
-            translated = answer.splitlines()
-            if len(translated) != len(lines) or not all(s.strip() for s in translated):
-                raise ValueError("Model returned the wrong number of subtitle lines")
-            for line in translated:
-                cues[start][2] = line
+            results = await request(lines)
+            for line in lines:
+                tag = f"[{start + 1}]"
+                text = results.get(tag)
+                for _ in range(retry):
+                    if text:
+                        break
+                    text = (await request([line])).get(tag)
+                if text:
+                    index, timing, _ = cues[start]
+                    translated.append(f"{index}\n{timing}\n{text}")
                 start += 1
             progress(start * 100 / len(cues), f"{start} / {len(cues)} cues")
-    output.write_text("\n\n".join("\n".join(cue) for cue in cues) + "\n", encoding="utf-8")
+    if not translated:
+        raise ValueError("No subtitle cues were translated")
+    output.write_text("\n\n".join(translated) + "\n", encoding="utf-8")

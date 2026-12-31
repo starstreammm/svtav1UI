@@ -61,7 +61,6 @@ def workers(devices, translator):
     if eligible:
         default = translator.default_worker_id
         if default not in eligible:
-            # Keep an existing manager API route when upgrading from type-based settings.
             default = "manager" if default is None and "manager" in pool else eligible[0]
         pool[default]["auto"] = True
     return pool
@@ -127,47 +126,102 @@ def remaining(row, now):
     return row["eta"]
 
 
+def task_id(row):
+    return row["parent_uid"] or row["uid"]
+
+
 def placements(pool, waiting, running, failed, llm_batches):
-    """LPT list scheduling with earliest-finish placement and two resource clocks."""
+    """Minimize queue finish first, then successive whole-task finishes."""
     now = time()
     # CPU is required for every entry stage. Exclusive jobs also need the ASR lane.
     cpu = {k: 0.0 for k, w in pool.items() if w["available"]}
     exclusive = cpu.copy()
+    active = {}
+    running_finish = now
     for row in running:
         device = row["device"]
-        if device not in cpu or row["phase"] == "publishing":
+        if row["phase"] == "publishing":
+            continue
+        task = task_id(row)
+        if device not in cpu:
+            active[task] = float("inf")
             continue
         busy = remaining(row, now) or float("inf")
         if row["kind"] == "whisper" and row["phase"] in ("checking", "audio"):
             if not json.loads(row["estimate"])["whisper"]["seconds"]:
                 busy = float("inf")
+        if busy < float("inf"):
+            running_finish = max(running_finish, now + busy)
+        active[task] = max(active.get(task, 0), now + busy)
         exclusive[device] = max(exclusive[device], busy)
         if not (row["phase"] == "whisper" and row["parallel"]):
             cpu[device] = max(cpu[device], busy)
 
     blockers = pending_subtitles([*waiting, *running, *failed])
-    # Explicit ordering wins. Start accelerated pipelines early to expose the CPU lane.
-    accelerators = {k for k in cpu if pool[k]["accelerated"] and "whisper" in pool[k]["kinds"]}
+    plans = {}
+    ready = []
+    task_cost = {}
+    task_order = {}
+    for row in waiting:
+        kind = stage(row["type"])
+        if kind == "llm" and json.loads(row["payload"])["input"] in blockers:
+            continue
+        clock = cpu if kind in ("video", "photo") else exclusive
+        options = {
+            device: plan
+            for device, plan in json.loads(row["estimates"]).items()
+            if device in clock
+            and clock[device] < float("inf")
+            and not (kind == "llm" and pool[device].get("llm_blocked"))
+            and (
+                not pool[device]["deadline"]
+                or now + (clock[device] + duration(plan)) < pool[device]["deadline"]
+            )
+        }
+        if not options:
+            continue
+        plans[row["uid"]] = options
+        ready.append(row)
+        task = task_id(row)
+        task_cost[task] = max(task_cost.get(task, 0), min(map(duration, options.values())))
+        task_order.setdefault(task, row["sort"])
 
-    def rank(row):
+    def rank(row, strategy):
         # Translation is always routed to one worker. A cold local model goes
         # last; once loaded, drain its ready queue before accepting more media.
         group = 1
         if row["type"] == "llm":
-            device = next(iter(json.loads(row["estimates"])), None)
-            if device in pool:
-                group = 2 if pool[device]["local"] and device not in llm_batches else 0
+            device = next(iter(plans[row["uid"]]))
+            group = 2 if pool[device]["local"] and device not in llm_batches else 0
         if row["priority"]:
             return group, 0, row["sort"]
-        if accelerators and stage(row["type"]) == "whisper":
-            return group, 1, -row["eta"]
-        return group, 2, -row["eta"]
+        options = plans[row["uid"]]
+        whisper = stage(row["type"]) == "whisper"
+        accelerated = whisper and any(pool[d]["accelerated"] for d in options)
+        if strategy == "longest":
+            return group, 1, not accelerated, -row["eta"]
+        if strategy == "scarce-longest":
+            return group, 1, not accelerated, len(options), -row["eta"]
+        task = task_id(row)
+        if strategy == "scarce":
+            return (
+                group,
+                1,
+                not accelerated,
+                len(options),
+                task not in active,
+                task_cost[task],
+                task_order[task],
+                not whisper,
+            )
+        finish = max(active.get(task, now), now + task_cost[task])
+        return group, 1, finish, task_order[task], not whisper
 
     # Look ahead one sibling without changing priority or reserving a future lease.
     # Taking the fastest encoder can otherwise strand recognition on that same CPU.
-    by_uid = {row["uid"]: row for row in waiting}
+    by_uid = {row["uid"]: row for row in ready}
     siblings = {}
-    for video in waiting:
+    for video in ready:
         if video["type"] != "video":
             continue
         whisper = by_uid.get(video["parent_uid"])
@@ -175,20 +229,72 @@ def placements(pool, waiting, running, failed, llm_batches):
             siblings[whisper["uid"]] = video
             siblings[video["uid"]] = whisper
 
-    for row in sorted(waiting, key=rank):
+    def score(schedule):
+        finishes = active.copy()
+        makespan = running_finish
+        placed = set()
+        for row, _, _, _, end in schedule:
+            placed.add(row["uid"])
+            task = task_id(row)
+            finishes[task] = max(finishes.get(task, 0), end or float("inf"))
+            if end is not None:
+                makespan = max(makespan, end)
+        for row in waiting:
+            if row["uid"] not in placed:
+                finishes[task_id(row)] = float("inf")
+        # Don't win by dropping work at an alarm. Compare the first completed
+        # submission, then the second, etc., only for equal queue end times.
+        missing = len(ready) - len(schedule)
+        return missing, makespan, sorted(finishes.values())
+
+    def alternatives():
+        seen = set()
+        reservations = None
+        for strategy in ("scarce", "scarce-longest", "longest", "shortest"):
+            order = sorted(ready, key=lambda row: rank(row, strategy))
+            key = tuple(row["uid"] for row in order)
+            if key in seen:
+                continue
+            seen.add(key)
+            schedule = list(
+                plan_order(pool, order, plans, siblings.copy(), cpu.copy(), exclusive.copy(), now)
+            )
+            # An unknown phase locks its lane. Keep the scarce-first reservations
+            # fixed rather than rewarding a plan for deferring unpriced work.
+            unknown = {
+                row["uid"]: (device, start)
+                for row, device, _, start, end in schedule
+                if end is None and row["type"] != "llm"
+            }
+            if reservations is None:
+                reservations = unknown
+            if unknown == reservations:
+                yield schedule
+
+    best = min(alternatives(), key=score)
+    # Short jobs can often move forward on their assigned workers without
+    # changing the load balance. Recheck clocks and alarms before accepting it.
+    if len(best) == len(ready) > 1 and all(end is not None for *_, end in best):
+        fixed = {row["uid"]: {device: plan} for row, device, plan, _, _ in best}
+        order = sorted(ready, key=lambda row: rank(row, "shortest"))
+        earlier = list(plan_order(pool, order, fixed, {}, cpu.copy(), exclusive.copy(), now))
+        if score(earlier) < score(best):
+            best = earlier
+    yield from best
+
+
+def plan_order(pool, order, plans, siblings, cpu, exclusive, now):
+    """Place one candidate order on independent copies of the two resource clocks."""
+    for row in order:
         kind = stage(row["type"])
-        if kind == "llm" and json.loads(row["payload"])["input"] in blockers:
-            continue
         sibling = siblings.pop(row["uid"], None)
         other_plans = {}
         if sibling:
             siblings.pop(sibling["uid"])
-            other_plans = json.loads(sibling["estimates"])
+            other_plans = plans[sibling["uid"]]
             other_clock = cpu if sibling["type"] == "video" else exclusive
         candidates = []
-        for device, plan in json.loads(row["estimates"]).items():
-            if device not in cpu:
-                continue
+        for device, plan in plans[row["uid"]].items():
             worker = pool[device]
             start = cpu[device] if kind in ("video", "photo") else exclusive[device]
             cost = duration(plan)
@@ -198,8 +304,6 @@ def placements(pool, waiting, running, failed, llm_batches):
                 continue
             pair_finish = float("inf")
             for other, other_plan in other_plans.items():
-                if other not in cpu:
-                    continue
                 other_start = other_clock[other]
                 if other == device:
                     if stage_estimate(plan) is None:
@@ -209,12 +313,13 @@ def placements(pool, waiting, running, failed, llm_batches):
                 alarm = pool[other]["deadline"]
                 if not alarm or now + other_finish < alarm:
                     pair_finish = min(pair_finish, max(finish, other_finish))
-            # Prefer free accelerators, but don't hold up cold work behind a busy device.
+            # Prefer a free accelerator for unmodeled ASR. With known timings,
+            # waiting briefly for a faster CPU can still finish sooner.
             cpu_asr = kind == "whisper" and not worker["accelerated"]
             candidates.append(
                 (
                     pair_finish,
-                    start > 0 and kind == "whisper",
+                    start > 0 and kind == "whisper" and stage_estimate(plan) is None,
                     cpu_asr,
                     finish,
                     start,

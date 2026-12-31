@@ -8,7 +8,7 @@
 
 | Function | Responsibility |
 | --- | --- |
-| `execute(job, monitor)` | Requires a first target, dispatches by kind, and checks photo target count. Local translations go to `start_batch()` instead. Missing data and unknown kinds return errors. |
+| `execute(job, monitor)` | Requires a first target, dispatches by kind, and checks photo target count. Local translations go to [Batch::translate](../worker/src/translation.rs) instead. Missing data and unknown kinds return errors. |
 | `text(data, key)` | Extracts a required string from JSON with the field name in the error. |
 | `filter(options)` | Validates scale, color and output format, then builds the ordered video or photo filter chain below. |
 | `ffmpeg()` | Creates a noninteractive FFmpeg command with error-only logging, no overwrite and machine-readable progress on stdout. |
@@ -21,7 +21,7 @@
 - **Video:** normalize the first audio stream of each clip to 48 kHz stereo, synthesizing silence for clips with zero audio bitrate. Concatenate in input order, apply the video filters and remove `trim_start` and `trim_end` seconds from the combined duration. Encode libsvtav1 with `rc=1`, preset, section limits, overshoot, undershoot, lookahead, key interval and scene detection. Video rate is the smaller of `video_br` and `max_bitrate_mb × 1,000,000`. AAC uses at least 128000 bits/s. MP4 uses fast start.
 - **Whisper:** concatenate audio only and extract mono 16 kHz signed 16-bit PCM in a temporary WAV. Report audio and recognition as separate 0–100% phases on the same lease. CPU uses `-ng`, GPU uses the configured build default, and NPU uses `-ng -oved NPU` with an OpenVINO-enabled build and matching encoder.
 - **Photo:** process one file at a time in input order, mapping index to target. Encode one frame with libsvtav1, `avif=1`, `args.cpu_used` as preset and `args.crf`. Measure active time for each FFmpeg invocation separately, excluding pauses. Send progress and cumulative active time at image boundaries, then report the ordered list of individual durations on success.
-- **LLM:** one blocking thread owns each local batch, holding the exclusive permit until the model is dropped. It passes each job, the reusable model, cancellation flag and progress callback to `svt_inference::translate`. The manager handles provider-based jobs separately.
+- **LLM:** one child process owns the model across consecutive translations. The worker holds the exclusive permit until that process exits. It sends assignments over stdin and receives progress, dialogue and results over stdout. Cancellation terminates the child even during loading or before the first token, then waits for exit before staging cleanup. The manager handles provider-based jobs separately.
 
 ## Filter order and orientation
 

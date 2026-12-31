@@ -1,4 +1,4 @@
-import { Button, Stack, TextField, Typography } from "@mui/material";
+import { Button, FormHelperText, Stack, Switch, TextField, Typography } from "@mui/material";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -11,11 +11,13 @@ import { SettingItemFrame, SettingSection, SettingsStatus, SettingTitleFrame } f
 import { islandGap } from "~/theme";
 import { OutputPolicy, RetrySetting } from "~/components/settings/transcode";
 import { useSettings } from "~/hooks/settings";
+import useLocalStorage from "~/hooks/storage";
 import { defaultSystemConfig, defaultTaskConfig } from "./default";
 
 export default function SystemSettingPage() {
     const { config, update, isError } = useSettings("transcode");
     const system = useSettings("system");
+    const [scrollTop, setScrollTop] = useLocalStorage("scrollTop", true);
     const [hours, setHours] = useState<string | null>(null);
     const [prefixes, setPrefixes] = useState<Pick<SystemSettings, "prefix_mode" | "hidden_prefixes"> | null>(
         null,
@@ -47,6 +49,7 @@ export default function SystemSettingPage() {
                 reset={() => {
                     setHours(null);
                     setPrefixes(null);
+                    setScrollTop(true);
                     system.update({ ...settings, ...defaultSystemConfig });
                     update({ ...config, ...defaultTaskConfig });
                 }}
@@ -86,6 +89,18 @@ export default function SystemSettingPage() {
                 </SettingItemFrame>
                 <OutputPolicy settings={config} onChange={update} />
                 <RetrySetting settings={config} onChange={update} />
+                <SettingItemFrame title="Scroll to top">
+                    <Switch
+                        checked={scrollTop}
+                        onChange={(_, checked) => setScrollTop(checked)}
+                        slotProps={{
+                            input: { "aria-label": "Scroll to top", "aria-describedby": "scroll-top-help" },
+                        }}
+                    />
+                </SettingItemFrame>
+                <FormHelperText id="scroll-top-help">
+                    Scroll to the top of Waiting or Translations when you move a task into first place.
+                </FormHelperText>
                 <SettingItemFrame title="API Version">
                     <Typography variant="body1">
                         {version.isError ? "Unavailable" : version.data ?? "Loading…"}

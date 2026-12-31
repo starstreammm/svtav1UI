@@ -97,27 +97,42 @@ jobs:
                   if-no-files-found: error
 
     ffmpeg:
-        strategy:
-            fail-fast: false
-            matrix:
-                runner: [ubuntu-latest, ubuntu-26.04-arm]
-        runs-on: ${{ matrix.runner }}
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            actions: write
+            checks: read
         steps:
             - uses: actions/checkout@v7
-            - name: Install native FFmpeg build dependencies
-              run: |
-                  sudo apt-get update
-                  sudo apt-get install -y --no-install-recommends \
-                      build-essential cmake meson ninja-build nasm pkg-config \
-                      autoconf automake libtool git ca-certificates \
-                      zlib1g-dev libbz2-dev liblzma-dev
-            - name: Compile static FFmpeg and FFprobe on the runner
-              run: bash docker/build-ffmpeg.sh
-            - uses: actions/upload-artifact@v7
+            - uses: actions/cache/restore@v6
+              id: amd64
               with:
-                  name: ffmpeg-${{ runner.arch }}
-                  path: build/ffmpeg/
-                  if-no-files-found: error
+                  path: build/ffmpeg/amd
+                  key: &amd64-key ffmpeg-${{ hashFiles('docker/build-ffmpeg.sh') }}-amd64-latest
+                  restore-keys: &amd64-prefix ffmpeg-${{ hashFiles('docker/build-ffmpeg.sh') }}-amd64-
+                  lookup-only: true
+            - uses: actions/cache/restore@v6
+              id: arm64
+              with:
+                  path: build/ffmpeg/arm
+                  key: &arm64-key ffmpeg-${{ hashFiles('docker/build-ffmpeg.sh') }}-arm64-latest
+                  restore-keys: &arm64-prefix ffmpeg-${{ hashFiles('docker/build-ffmpeg.sh') }}-arm64-
+                  lookup-only: true
+            # Tag-scoped caches cannot be reused by other tags. Save on the default branch.
+            - name: Build missing FFmpeg caches
+              if: ${{ !steps.amd64.outputs.cache-matched-key || !steps.arm64.outputs.cache-matched-key }}
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  BRANCH: ${{ github.event.repository.default_branch }}
+                  PLATFORM: >-
+                      ${{ steps.amd64.outputs.cache-matched-key && 'arm64'
+                          || steps.arm64.outputs.cache-matched-key && 'amd64' || 'both' }}
+              run: |
+                  run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ffmpeg.yml/dispatches" \
+                      -H "X-GitHub-Api-Version: 2026-03-10" -f ref="$BRANCH" \
+                      -f "inputs[platform]=$PLATFORM" -f "inputs[revision]=$GITHUB_SHA" \
+                      --jq '.workflow_run_id')
+                  gh run watch "$run_id" --exit-status --interval 15
 
     publish:
         needs: [web, native, ffmpeg]
@@ -134,11 +149,18 @@ jobs:
                   pattern: release-*
                   merge-multiple: true
                   path: release
-            - uses: actions/download-artifact@v8
+            - uses: actions/cache/restore@v6
               with:
-                  pattern: ffmpeg-*
-                  merge-multiple: true
-                  path: build/ffmpeg
+                  path: build/ffmpeg/amd
+                  key: *amd64-key
+                  restore-keys: *amd64-prefix
+                  fail-on-cache-miss: true
+            - uses: actions/cache/restore@v6
+              with:
+                  path: build/ffmpeg/arm
+                  key: *arm64-key
+                  restore-keys: *arm64-prefix
+                  fail-on-cache-miss: true
             - uses: docker/setup-qemu-action@v4
             - uses: docker/setup-buildx-action@v4
             - name: Build all multi-platform images before publishing
@@ -200,7 +222,7 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
               run: |
                   artifacts=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
-                      --jq '.artifacts[] | select(.name | startswith("release-") or startswith("ffmpeg-")) | .id')
+                      --jq '.artifacts[] | select(.name | startswith("release-")) | .id')
                   for id in $artifacts; do
                       gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
                   done

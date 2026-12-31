@@ -2,6 +2,7 @@ import type { TaskInfo } from "./task";
 
 export interface ApiRunning {
     uid: number;
+    group_uid: number;
     type: TaskInfo["type"];
     kind: "video" | "photo" | "whisper" | "llm";
     phase: ApiRunning["kind"] | "checking" | "audio" | "publishing";

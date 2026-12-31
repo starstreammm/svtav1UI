@@ -1,4 +1,4 @@
-export const UI_VERSION = "5.0.0-rc2";
+export const UI_VERSION = "5.0.0-rc3";
 
 export const Language = {
     en: "English",

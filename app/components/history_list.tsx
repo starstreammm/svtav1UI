@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { type History, useHistory } from "~/hooks/history";
+import type { TaskGroup } from "~/models/waiting";
 import { ConfirmButton } from "./action_dialog";
 import { TaskList } from "./task_list";
 
@@ -8,11 +9,11 @@ export default function HistoryList<K extends keyof History>({
     children,
 }: {
     state: K;
-    children: (task: History[K], onDelete: () => void) => ReactNode;
+    children: (task: TaskGroup<History[K]>, onDelete: () => void, refresh: () => void) => ReactNode;
 }) {
-    const { tasks, isError, remove, clear } = useHistory(state);
+    const { tasks, isError, remove, clear, refresh } = useHistory(state);
     return (
-        <TaskList
+        <TaskList<History[K]>
             title={state === "completed" ? "Completed" : "Failed"}
             tasks={tasks}
             error={isError}
@@ -29,7 +30,7 @@ export default function HistoryList<K extends keyof History>({
                 )
             }
         >
-            {(visible) => visible.map((task) => children(task, () => remove.mutate(task.uid)))}
+            {(visible) => visible.map((task) => children(task, () => remove.mutate(task), refresh))}
         </TaskList>
     );
 }

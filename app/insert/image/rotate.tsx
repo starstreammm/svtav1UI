@@ -14,7 +14,7 @@ import {
     Checkbox,
 } from "@mui/material";
 
-import { useState, type Dispatch, type SetStateAction } from "react";
+import { useState } from "react";
 
 import type { ImageInfo } from "~/models/task";
 import { RotateSelector } from "~/components/select";
@@ -25,7 +25,7 @@ import { RotateSelector } from "~/components/select";
 export default function RotateImageDialog({ onClose, images, setImages }: {
     onClose: () => void;
     images: ImageInfo[];
-    setImages: Dispatch<SetStateAction<ImageInfo[]>>;
+    setImages: (images: ImageInfo[]) => void;
 }) {
     const [rotates, setRotates] = useState<[number | null, boolean][]>(images.map(image => [image.rotate, false]));
     const selectedRotates = rotates.filter(([, checked]) => checked);

@@ -25,7 +25,7 @@ The table describes normal operation. In [debug mode](../README.md#local-manager
 | --- | --- |
 | Manager: `manager/data/authority.pem` | Persistent, unencrypted PKCS#8 CA private key followed by the public CA certificate. Created with mode `0600` if absent. **Never copy this file to a worker.** |
 | Manager: Fleet server memory | One server certificate and key issued at each Fleet startup, shared by both gRPC listeners. The public CA stays the same across ordinary restarts. The single pending invitation is in memory and does not survive restart. |
-| Manager: `manager/data/queue-v7.sqlite3` | The `devices` and `device_auth` rows bind the UUID to configuration, accepted and pending serials, contact time, expiry and approval state. They do not store the worker's private key. |
+| Manager: `manager/data/queue-v8.sqlite3` | The `devices` and `device_auth` rows bind the UUID to configuration, accepted and pending serials, contact time, expiry and approval state. They do not store the worker's private key. |
 | Worker: `svt-worker.json` in `SVT_WORKER_DATA` or beside the executable | Manager host, TLS and mTLS ports, last saved IP, public CA PEM, UUID, client certificate, **client private key** and issuance timing. Keep the directory private. |
 | Worker: `svt-worker.state` in the same identity directory | Cached status, UUID and timing for `svt-worker state`. This is not an authentication credential. |
 

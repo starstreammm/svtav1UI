@@ -18,8 +18,6 @@ FAMILIES = {
     "whisper": "whisper-cpu",
     "llm": "llm",
 }
-# The old batch model used the empty scope. Its rates cannot calibrate single images.
-PHOTO_SCOPE = "per-image-v1"
 
 
 def photo_features(task, benchmark):
@@ -120,8 +118,6 @@ class Estimator:
         self.providers = None
         for row in db.execute("SELECT * FROM eta_models"):
             key = row["family"], row["provider"]
-            if key[0] == FAMILIES["photo"] and key[1] != PHOTO_SCOPE:
-                continue
             data = row["model"]
             try:
                 model = (
@@ -135,8 +131,6 @@ class Estimator:
             self.models[key] = model
             self.counts[key] = row["count"]
         for family, provider in db.execute("SELECT DISTINCT family,provider FROM model_history"):
-            if family == FAMILIES["photo"] and provider != PHOTO_SCOPE:
-                continue
             key = family, provider
             self.recalibrate(key)
             self.pending.add(key)
@@ -158,11 +152,10 @@ class Estimator:
             return {"seconds": 0}
         family = FAMILIES[phase]
         benchmark = worker["benchmark"]
+        provider = worker["provider"] if phase == "llm" else ""
         if phase == "photo":
-            provider = PHOTO_SCOPE
             samples = list(photo_features(task, benchmark))
         else:
-            provider = worker["provider"] if phase == "llm" else ""
             x, units = features(phase, task, worker, translator)
             if phase in ("video", "audio"):
                 x.append(benchmark)

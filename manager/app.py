@@ -37,7 +37,7 @@ from .path import (
     verify_challenge,
 )
 from .probe import multivideo_args, probe_batch, probe_task
-from .queue import SETUP_PENDING, Queue, input_paths, outputs, sources
+from .queue import SETUP_PENDING, Queue, input_paths, outputs, sources, translation_task
 from .scheduler import placements, remaining, stage, stage_estimate
 from .storage import waiting_table
 
@@ -106,7 +106,9 @@ async def health():
     for worker in pool.values():
         supported.update(worker["kinds"])
         if worker["available"] and (not worker["deadline"] or worker["deadline"] > now):
-            active.update(worker["kinds"])
+            active.update(
+                worker["kinds"] - {"llm"} if worker.get("llm_blocked") else worker["kinds"]
+            )
     probe = None if shutil.which("ffprobe") else "Install ffprobe on the manager."
     media = None if "video" in supported else "Pair an SVT-AV1 worker."
     whisper = None if "whisper" in supported else "Configure a Whisper worker."
@@ -433,6 +435,19 @@ async def pause(device: str, paused: bool, mode: Literal["instant", "drain"] = "
     queue.refresh()
 
 
+@api.post("/devices/{device}/pause-llm")
+async def pause_llm(device: str, until: int | None = None):
+    if until is not None and not time() < until <= 253402300799:
+        raise ValueError("Choose a future time")
+    worker = next((d for d in queue.devices() if d["id"] == device), None)
+    if not worker:
+        raise HTTPException(404, "Unknown physical device")
+    if until and not worker["inventory"]["plugins"]:
+        raise HTTPException(409, "This device has no local LLM plugin.")
+    with queue.db:
+        queue.db.execute("UPDATE devices SET llm_paused_until=? WHERE id=?", (until, device))
+
+
 @api.post("/devices/{device}/stop")
 async def stop_worker(device: str):
     if not online_worker(device)["background"]:
@@ -491,7 +506,7 @@ async def revoke(device: str):
         queue.db.execute("DELETE FROM virtual_devices WHERE id=?", (device,))
         queue.db.execute("DELETE FROM settings WHERE name=?", (f"path:model:{device}",))
     queue.recheck.discard(device)
-    queue.llm_batches.discard(device)
+    queue.llm_batches.pop(device, None)
     queue.detached.discard(device)
     queue.refresh()
 
@@ -503,8 +518,18 @@ def display_photo_folder(paths):
 
 @api.get("/dashboard")
 async def dashboard():
-    waiting_count = queue.db.execute("SELECT COUNT(*) FROM waiting").fetchone()[0]
-    failed_count = queue.db.execute("SELECT COUNT(*) FROM jobs WHERE state='failed'").fetchone()[0]
+    media_count = queue.db.execute("SELECT COUNT(*) FROM waiting_media").fetchone()[0]
+    translation_count = queue.db.execute("SELECT COUNT(*) FROM waiting_llm").fetchone()[0]
+    waiting_groups = queue.db.execute(
+        """SELECT COUNT(*) FROM (
+               SELECT COALESCE(parent_uid,uid) FROM waiting_media
+               UNION SELECT parent_uid FROM waiting_llm WHERE parent_uid IS NOT NULL
+               UNION SELECT uid FROM jobs WHERE state='running' AND type='whisper_llm'
+           )"""
+    ).fetchone()[0]
+    failed_count = queue.db.execute(
+        "SELECT COUNT(DISTINCT COALESCE(parent_uid,uid)) FROM jobs WHERE state='failed'"
+    ).fetchone()[0]
     running = []
     for row in queue.rows("running"):
         task = json.loads(row["payload"])
@@ -520,6 +545,7 @@ async def dashboard():
             dict(
                 **execution(row),
                 uid=row["uid"],
+                group_uid=row["parent_uid"] or row["uid"],
                 type=row["type"],
                 kind=row["kind"],
                 error=json.loads(row["errors"]),
@@ -540,7 +566,9 @@ async def dashboard():
     return dict(
         devices=[d for d in queue.all_devices() if d["online"]],
         running=running,
-        waiting=waiting_count,
+        waiting=media_count + translation_count,
+        waiting_groups=waiting_groups,
+        waiting_llm=translation_count,
         failed=failed_count,
     )
 
@@ -557,6 +585,22 @@ async def running_details(uid: int):
     task = json.loads(running_row(uid)["payload"])
     task.pop("_delete_inputs", None)
     return task
+
+
+@api.get("/task/running/dialogue")
+async def running_dialogue(uid: int, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    row = running_row(uid)
+    if row["kind"] != "llm":
+        raise HTTPException(404, "Not a translation task")
+    dialogue = queue.dialogues.get(row["lease"])
+    if not dialogue:
+        return None
+    return dict(
+        messages=dialogue["messages"],
+        output="".join(dialogue["chunks"]),
+        buffered=dialogue.get("buffered", False),
+    )
 
 
 @api.post("/task/running/cancel")
@@ -586,7 +630,10 @@ async def multi(infos: list[VideoInfo]):
 
 @api.post("/task/submit")
 async def submit(
-    task: VideoTaskInfo | ImageTaskInfo, priority: bool = False, update: int | None = None
+    task: VideoTaskInfo | ImageTaskInfo,
+    priority: bool = False,
+    update: int | None = None,
+    retry_uid: int | None = None,
 ):
     pool = queue.pool()
     for kind, field, label in (
@@ -625,11 +672,11 @@ async def submit(
         raise ValueError("Output directory does not exist")
     if not task.settings.overwrite and any(p.exists() for p in paths):
         raise ValueError("An output already exists and overwrite is disabled")
-    return queue.submit(payload, priority, update)
+    return queue.submit(payload, priority, update, retry_uid=retry_uid)
 
 
 @api.post("/task/submit/llm")
-async def submit_llm(task: LLMTaskInfo, update: int | None = None):
+async def submit_llm(task: LLMTaskInfo, update: int | None = None, retry_uid: int | None = None):
     validate_llm_worker(task.worker_id, queue.translator)
     task.input, task.output = task.input.resolve(), task.output.resolve()
     if not task.input.is_file() or not task.output.parent.is_dir():
@@ -640,9 +687,11 @@ async def submit_llm(task: LLMTaskInfo, update: int | None = None):
         raise ValueError("Select distinct SRT files")
     if task.args.original == task.args.destination:
         raise ValueError("Choose a different target language")
-    if not queue.transcode.overwrite and task.output.exists():
+    if task.overwrite is None:
+        task.overwrite = queue.transcode.overwrite
+    if not task.overwrite and task.output.exists():
         raise ValueError("Subtitle output already exists and overwrite is disabled")
-    return queue.submit(task.model_dump(mode="json"), update=update)
+    return queue.submit(task.model_dump(mode="json"), update=update, retry_uid=retry_uid)
 
 
 def display_paths(task, *, completed=False):
@@ -674,6 +723,7 @@ def view(row):
     return dict(
         task,
         uid=row["uid"],
+        group_uid=row["parent_uid"] or row["uid"],
         sort=row["sort"],
         retry=row["retry"],
         type=row["type"],
@@ -684,12 +734,36 @@ def view(row):
     )
 
 
-def waiting_views(llm):
+def group_views(tasks):
+    """Group only the stages in this list, retaining each stage's details and UID."""
+    video_parents = set()
+    if any(t["type"].startswith("whisper") and "finished_time" not in t for t in tasks):
+        video_parents = {
+            row[0]
+            for row in queue.db.execute(
+                """SELECT parent_uid FROM waiting_media WHERE parent_uid IS NOT NULL
+                   UNION ALL SELECT parent_uid FROM jobs WHERE kind='video' AND parent_uid IS NOT NULL"""
+            )
+        }
+    groups = {}
+    for task in tasks:
+        task["linked"] = task["group_uid"] != task["uid"] or task["uid"] in video_parents
+        groups.setdefault(task["group_uid"], []).append(task)
+    result = []
+    for stages in groups.values():
+        stages.sort(key=lambda t: (t["type"] == "llm", t["type"] != "video"))
+        first, *related = stages
+        result.append(dict(first, related=related))
+    return result
+
+
+def waiting_views(llm, grouped=False):
     rows = queue.rows("waiting")
+    running = queue.rows("running")
     pool = queue.pool()
     forecast = {}
     for row, device, plan, _, finish in placements(
-        pool, rows, queue.rows("running"), queue.rows("failed"), queue.llm_batches
+        pool, rows, running, queue.rows("failed"), queue.llm_batches
     ):
         forecast[row["uid"]] = dict(
             device=device,
@@ -700,16 +774,38 @@ def waiting_views(llm):
             else None,
         )
     unavailable = dict(device=None, worker_name=None, planned_eta=None, estimated_finish=None)
-    return [
+    tasks = [
         view(row) | forecast.get(row["uid"], unavailable)
         for row in rows
-        if (row["type"] == "llm") == llm
+        if (row["type"] == "llm") == llm or (grouped and row["parent_uid"] is not None)
     ]
+    if not grouped:
+        return tasks
+    # A translation has no queue UID or estimate until the SRT is published.
+    for row in running:
+        if row["type"] != "whisper_llm":
+            continue
+        translation = translation_task(json.loads(row["payload"]))
+        tasks.append(
+            dict(
+                **translation,
+                **unavailable,
+                pending=True,
+                uid=row["uid"],
+                group_uid=row["uid"],
+                sort=None,
+                eta=None,
+                retry=0,
+                error=[],
+                display=display_paths(translation),
+            )
+        )
+    return group_views(tasks)
 
 
 @api.get("/task/waiting")
-async def waiting():
-    return waiting_views(False)
+async def waiting(grouped: bool = False):
+    return waiting_views(False, grouped)
 
 
 @api.get("/task/waiting/llm")
@@ -719,11 +815,19 @@ async def translations():
 
 @api.post("/task/waiting/sort")
 async def reorder(data: ApiSort):
-    row = queue.db.execute("SELECT type FROM waiting WHERE uid=?", (data.uid,)).fetchone()
-    if not row:
-        raise HTTPException(409, "The queue has changed")
-    table = waiting_table(row["type"])
-    items = dict(queue.db.execute(f"SELECT uid,sort FROM {table}"))
+    if data.grouped:
+        items = dict(
+            queue.db.execute(
+                """SELECT COALESCE(parent_uid,uid), MIN(sort) FROM waiting
+                   WHERE type!='llm' OR parent_uid IS NOT NULL GROUP BY COALESCE(parent_uid,uid)"""
+            )
+        )
+    else:
+        row = queue.db.execute("SELECT type FROM waiting WHERE uid=?", (data.uid,)).fetchone()
+        if not row:
+            raise HTTPException(409, "The queue has changed")
+        table = waiting_table(row["type"])
+        items = dict(queue.db.execute(f"SELECT uid,sort FROM {table}"))
     if any(uid is not None and uid not in items for uid in [data.uid, data.last, data.next]):
         raise HTTPException(409, "The queue has changed")
     order = (
@@ -731,19 +835,28 @@ async def reorder(data: ApiSort):
         + items.get(data.next, max(items.values()) + 1024)
     ) / 2
     with queue.db:
-        queue.db.execute(f"UPDATE {table} SET sort=? WHERE uid=?", (order, data.uid))
-        queue.db.execute(f"UPDATE {table} SET priority=1")
+        if data.grouped:
+            for target in ("waiting_media", "waiting_llm"):
+                queue.db.execute(
+                    f"UPDATE {target} SET sort=?,priority=1 WHERE COALESCE(parent_uid,uid)=?",
+                    (order, data.uid),
+                )
+            queue.db.execute("UPDATE waiting_media SET priority=1")
+        else:
+            queue.db.execute(f"UPDATE {table} SET sort=? WHERE uid=?", (order, data.uid))
+            queue.db.execute(f"UPDATE {table} SET priority=1")
 
 
 @api.post("/task/waiting/delete")
 @api.post("/task/waiting/llm/delete")
-async def remove_waiting(uid: int):
+async def remove_waiting(uid: list[int] = Query()):
     with queue.db:
-        if not any(
-            queue.db.execute(f"DELETE FROM {table} WHERE uid=?", (uid,)).rowcount
-            for table in ("waiting_media", "waiting_llm")
-        ):
-            raise HTTPException(409, "Task is no longer waiting")
+        for stage_uid in uid:
+            if not any(
+                queue.db.execute(f"DELETE FROM {table} WHERE uid=?", (stage_uid,)).rowcount
+                for table in ("waiting_media", "waiting_llm")
+            ):
+                raise HTTPException(409, "Task is no longer waiting")
 
 
 def execution(row):
@@ -756,17 +869,25 @@ def execution(row):
 
 
 @api.get("/task/failed")
-async def failed():
-    return [
-        view(r) | execution(r)
+async def failed(grouped: bool = False):
+    tasks = [
+        view(r) | execution(r) | dict(kind=r["kind"])
         for r in queue.db.execute(
             "SELECT * FROM jobs WHERE state='failed' ORDER BY finished DESC,sort,uid"
         )
     ]
+    if not grouped:
+        return tasks
+    for task in tasks:
+        if task["kind"] == "whisper":
+            task["display"]["outputs"] = [
+                queue.system.display_path(str(outputs("whisper", task)[0]))
+            ]
+    return group_views(tasks)
 
 
 @api.get("/task/completed")
-async def completed():
+async def completed(grouped: bool = False):
     rows = queue.db.execute(
         """SELECT uid,kind,result,parent_uid,device,worker_name,dispatch_eta,retry
            FROM jobs WHERE state='completed' ORDER BY finished DESC,uid DESC"""
@@ -774,7 +895,11 @@ async def completed():
     subtitles = {}
     tasks = []
     for row in rows:
-        task = json.loads(row["result"]) | execution(row) | dict(uid=row["uid"])
+        task = (
+            json.loads(row["result"])
+            | execution(row)
+            | dict(uid=row["uid"], group_uid=row["parent_uid"] or row["uid"])
+        )
         if row["kind"] == "whisper":
             subtitles.setdefault(row["uid"], {})["whisper"] = task["output"]
         elif row["kind"] == "llm" and row["parent_uid"] is not None:
@@ -782,21 +907,23 @@ async def completed():
         tasks.append(task)
     for task, row in zip(tasks, rows, strict=True):
         if row["kind"] == "video":
-            task["subtitles"] = subtitles.get(row["parent_uid"], {})
+            task["subtitles"] = {} if grouped else subtitles.get(row["parent_uid"], {})
         task["display"] = display_paths(task, completed=True)
-    return tasks
+    return group_views(tasks) if grouped else tasks
 
 
 @api.post("/task/completed/delete")
-async def remove_completed(uid: int):
+async def remove_completed(uid: list[int] = Query()):
     with queue.db:
-        queue.db.execute("DELETE FROM jobs WHERE uid=? AND state='completed'", (uid,))
+        queue.db.executemany(
+            "DELETE FROM jobs WHERE uid=? AND state='completed'", [(i,) for i in uid]
+        )
 
 
 @api.post("/task/failed/delete")
-async def remove_failed(uid: int):
+async def remove_failed(uid: list[int] = Query()):
     with queue.db:
-        queue.db.execute("DELETE FROM jobs WHERE uid=? AND state='failed'", (uid,))
+        queue.db.executemany("DELETE FROM jobs WHERE uid=? AND state='failed'", [(i,) for i in uid])
 
 
 @api.post("/task/{state}/clear")

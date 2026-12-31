@@ -4,6 +4,7 @@ mod media;
 #[cfg(any(target_os = "macos", windows))]
 mod shared_path;
 mod suspend;
+mod translation;
 
 use anyhow::{bail, Context, Result};
 use identity::{Client, Credentials, Ports, Timing};
@@ -15,14 +16,10 @@ use std::{
     fs::File,
     io::Read,
     process::{Command, Stdio},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    sync::{oneshot, watch},
+    sync::{mpsc, oneshot, watch},
     time::{self, Instant},
 };
 use tonic::{Code, Status};
@@ -38,9 +35,16 @@ const HELP: &str = "Usage: svt-worker [COMMAND] [-d]
     -h, --help          Show this help
     --version           Show the worker version";
 
+#[derive(Clone, Deserialize, Serialize)]
+struct Dialogue {
+    prompt: String,
+    output: String,
+}
+
 #[derive(Clone, Serialize)]
 struct Report {
     lease: String,
+    request_load: bool,
     phase: String,
     seconds: f64,
     audio_seconds: f64,
@@ -54,6 +58,8 @@ struct Report {
     detail: String,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     metrics: HashMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dialogue: Option<Dialogue>,
     state: &'static str,
 }
 
@@ -71,11 +77,28 @@ impl Report {
     }
 }
 
-#[derive(Clone)]
 struct Monitor {
     report: watch::Sender<Report>,
     suspend: watch::Receiver<bool>,
-    cancelled: Arc<AtomicBool>,
+    load: mpsc::Sender<oneshot::Sender<u64>>,
+}
+
+impl Dialogue {
+    fn new(prompt: &str, output: &str) -> Self {
+        // Bound heartbeat size without cutting a UTF-8 sequence or affecting the staged SRT.
+        fn preview(text: &str) -> String {
+            const LIMIT: usize = 65_536;
+            if text.len() <= LIMIT {
+                return text.to_owned();
+            }
+            let start = text.ceil_char_boundary(text.len() - LIMIT + '…'.len_utf8());
+            format!("…{}", &text[start..])
+        }
+        Self {
+            prompt: preview(prompt),
+            output: preview(output),
+        }
+    }
 }
 
 impl Monitor {
@@ -89,19 +112,20 @@ impl Monitor {
 
 struct Running {
     report: watch::Receiver<Report>,
+    load: mpsc::Receiver<oneshot::Sender<u64>>,
     suspend: watch::Sender<bool>,
     targets: oneshot::Receiver<Vec<String>>,
     task: tokio::task::JoinHandle<()>,
-    cancelled: Arc<AtomicBool>,
+    cancel: Option<oneshot::Sender<()>>,
 }
 
 impl Running {
     async fn stop(&mut self) {
-        self.cancelled.store(true, Ordering::Release);
+        self.cancel.take();
         if self.report.borrow().phase != "llm" {
             self.task.abort();
         }
-        // Wait for blocking inference to finish before removing its staging files.
+        // Reap the inference child before removing its staging files.
         let _ = (&mut self.task).await;
         let Ok(targets) = self.targets.try_recv() else {
             return; // Cancelled or failed before opening any targets.
@@ -125,18 +149,18 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Release);
         self.task.abort();
     }
 }
 
-async fn stop_jobs(jobs: &mut HashMap<String, Running>) {
+async fn stop_jobs(jobs: &mut HashMap<String, Running>, batch: &mut Option<translation::Batch>) {
     for (_, mut job) in jobs.drain() {
         job.stop().await;
     }
+    translation::unload(batch).await;
 }
 
-fn launch(lease: String, job: Value, batch: Option<media::Batch>) -> Running {
+fn launch(lease: String, job: Value, batch: Option<translation::Batch>) -> Running {
     let (suspend, control) = watch::channel(false);
     let kind = job["kind"].as_str().unwrap_or_default();
     let (cleanup, targets) = oneshot::channel();
@@ -148,16 +172,19 @@ fn launch(lease: String, job: Value, batch: Option<media::Batch>) -> Running {
         started: Instant::now(),
         paused: None,
         lease,
+        request_load: false,
         state: "running",
         progress: 0.,
         detail: "Starting".into(),
         metrics: HashMap::new(),
+        dialogue: None,
     });
-    let cancelled = Arc::new(AtomicBool::new(false));
+    let (cancel, cancelled) = oneshot::channel();
+    let (load_tx, load) = mpsc::channel(1);
     let monitor = Monitor {
         report: tx,
         suspend: control,
-        cancelled: cancelled.clone(),
+        load: load_tx,
     };
     let task = tokio::spawn(async move {
         let result = async {
@@ -173,12 +200,7 @@ fn launch(lease: String, job: Value, batch: Option<media::Batch>) -> Running {
                     .collect(),
             );
             if let Some(batch) = batch {
-                let (reply, result) = oneshot::channel();
-                batch
-                    .send((job, monitor.clone(), reply))
-                    .await
-                    .map_err(|_| anyhow::anyhow!("Translation thread stopped"))?;
-                result.await?
+                batch.translate(job, &monitor, cancelled).await
             } else {
                 media::execute(job, &monitor).await
             }
@@ -200,10 +222,11 @@ fn launch(lease: String, job: Value, batch: Option<media::Batch>) -> Running {
     });
     Running {
         targets,
+        load,
         suspend,
         report,
         task,
-        cancelled,
+        cancel: Some(cancel),
     }
 }
 
@@ -310,6 +333,7 @@ struct Reply {
     stop: bool,
     #[serde(default)]
     keep_llm: bool,
+    load_for_ms: Option<u64>,
     check: Option<CheckRequest>,
     mapping: Option<MappingRequest>,
     ls: Option<ListRequest>,
@@ -322,7 +346,7 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
     let mut last_status = "";
     let mut system = device::system();
     let mut jobs: HashMap<String, Running> = HashMap::new();
-    let mut batch: Option<media::Batch> = None;
+    let mut batch: Option<translation::Batch> = None;
     let mut inventory = if paired {
         None // Enrollment already sent the inventory.
     } else {
@@ -364,6 +388,7 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
             .values()
             .map(|job| {
                 let mut r = job.report.borrow().clone();
+                r.request_load = !job.load.is_empty();
                 // Photo progress and active seconds must describe the same completed prefix.
                 if r.state == "running" && r.phase != "photo" {
                     r.seconds = r.elapsed();
@@ -390,6 +415,7 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
         if let Some((kind, report)) = result {
             request[kind] = report;
         }
+        let sent = SystemTime::now();
         let exchange = async {
             if client.is_none() {
                 if !paired {
@@ -402,7 +428,10 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
             let response = client.as_mut().unwrap().heartbeat(&request).await?;
             Ok(serde_json::from_str(&response)?)
         };
-        let response: Result<Reply> = match time::timeout(Duration::from_secs(10), exchange).await {
+        let response: Result<Reply> = match tokio::select! {
+            _ = &mut stop => break,
+            result = time::timeout(Duration::from_secs(10), exchange) => result,
+        } {
             Ok(result) => result,
             Err(_) => Err(Status::deadline_exceeded("Connection timed out").into()),
         };
@@ -412,13 +441,12 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
                 client = None;
                 let code = error.downcast_ref::<Status>().map(Status::code);
                 if code == Some(Code::NotFound) {
-                    batch = None;
                     checking = None;
                     probe = None;
                     if let Some(handle) = refresh.take() {
                         handle.abort();
                     }
-                    stop_jobs(&mut jobs).await;
+                    stop_jobs(&mut jobs, &mut batch).await;
                     auth.record("Pairing required", timing)?;
                     eprintln!("Manager has no record of this worker. Starting fresh pairing.");
                     auth = Credentials::pair("-", auth.ports).await?;
@@ -448,10 +476,9 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
                 if last_contact.elapsed() > Duration::from_secs(15)
                     && (!jobs.is_empty() || checking.is_some() || batch.is_some())
                 {
-                    batch = None;
                     withdrawn = true;
                     checking = None;
-                    stop_jobs(&mut jobs).await;
+                    stop_jobs(&mut jobs, &mut batch).await;
                 }
                 continue;
             }
@@ -513,8 +540,8 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
         for report in reports {
             let job = jobs.get_mut(&report.lease).unwrap();
             if reply.cancel.contains(&report.lease) {
-                job.cancelled.store(true, Ordering::Release);
-                // Wait for native generation to acknowledge cancellation.
+                job.cancel.take();
+                // Keep heartbeats running until the inference child has exited.
                 if report.phase == "llm" && !job.task.is_finished() {
                     continue;
                 }
@@ -522,6 +549,12 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
                 jobs.remove(&report.lease);
             } else if report.state != "running" {
                 jobs.remove(&report.lease);
+            } else if report.request_load {
+                if let Some(ms) = reply.load_for_ms {
+                    // Count the whole exchange against the grant, using only the worker's clock.
+                    let before = sent.duration_since(UNIX_EPOCH)?.as_millis() as u64 + ms;
+                    let _ = job.load.try_recv()?.send(before);
+                }
             } else if report.phase != "llm" {
                 job.suspend.send_if_modified(|paused| {
                     let changed = *paused != reply.suspend;
@@ -530,8 +563,8 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
                 });
             }
         }
-        if !reply.keep_llm || batch.as_ref().is_some_and(|sender| sender.is_closed()) {
-            batch = None;
+        if !reply.keep_llm && !jobs.values().any(|job| job.report.borrow().phase == "llm") {
+            translation::unload(&mut batch).await;
         }
         if reply.recheck
             && reply.job.is_none()
@@ -547,18 +580,17 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
         if let Some(job) = reply.job {
             let lease = job["lease"].as_str().context("Missing lease")?.to_owned();
             jobs.entry(lease.clone()).or_insert_with(|| {
-                let translator = (job["kind"] == "llm")
-                    .then(|| batch.get_or_insert_with(media::start_batch).clone());
+                let translator =
+                    (job["kind"] == "llm").then(|| batch.get_or_insert_default().clone());
                 launch(lease, job, translator)
             });
         }
     }
     drop(checking);
-    drop(batch);
     if let Some(handle) = refresh {
         handle.abort();
     }
-    stop_jobs(&mut jobs).await;
+    stop_jobs(&mut jobs, &mut batch).await;
     if let Some(mut client) = client {
         let message = json!({"offline":true,"cpu":0,"memory":0,"reports":[]});
         match time::timeout(Duration::from_secs(2), client.heartbeat(&message)).await {
@@ -613,6 +645,9 @@ fn background(guard: File) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["--inference-child"] {
+        return translation::serve();
+    }
     let detach = args.iter().position(|arg| arg == "-d");
     if let Some(index) = detach {
         args.remove(index);

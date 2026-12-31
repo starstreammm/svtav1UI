@@ -1,6 +1,8 @@
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import AnyHttpUrl, BaseModel, Field, field_validator, model_validator
 
@@ -57,6 +59,7 @@ class LLMTaskInfo(BaseModel):
     output: Path
     args: LLMTranslateArgs
     worker_id: str | None = None
+    overwrite: bool | None = None
 
 
 class VirtualDeviceSettings(BaseModel):
@@ -90,11 +93,18 @@ class TranslatorSettings(WhisperSettings):
         Message(
             role="system",
             content=(
-                "You are a professional and accurate translator.\n"
-                "You will receive a multi-line text, and then tranlate it to the target language line-by-line.\n"
-                "The multi-line text is provided for you to understand the context only.\n"
-                "Do not infer or guess the meaning of the text.\n"
-                "Start output the translation with a line 'Singal: yyytttqqq.'."
+                "You are a professional and accurate subtitle translator.\n"
+                "Translate each input line into the target language independently, using surrounding lines "
+                "only for contextual understanding.\n\n"
+                "Strictly follow these rules:\n"
+                "1. Return exactly one non-empty and simple-text-only translated line per input line. "
+                "Never merge, split, omit, or add lines. No explanations, headings, reasoning, Markdown "
+                "formatting, or blank lines.\n"
+                "2. Each input line begins with an index, such as `[1]`, `[2]`, or `[3]`. The format for input "
+                "and output should be `[index] text`. You must preserve the index exactly as provided in "
+                "the output line.\n"
+                "3. Do not infer or invent information beyond the source text. Surrounding lines only for "
+                "you to understand the context."
             ),
         )
     ]
@@ -206,6 +216,7 @@ class ApiSort(BaseModel):
     uid: int
     last: Optional[int] = None
     next: Optional[int] = None
+    grouped: bool = False
 
 
 class PrefixRule(BaseModel):
@@ -273,6 +284,31 @@ class Rule(PrefixRule):
         return self
 
 
+ClockTime = Annotated[str, Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")]
+
+
+class LLMBusyTime(BaseModel):
+    start: ClockTime
+    end: ClockTime
+    zone: str
+
+    @model_validator(mode="after")
+    def validate_window(self):
+        if self.start == self.end:
+            raise ValueError("Choose different start and end times")
+        try:
+            ZoneInfo(self.zone)
+        except (ZoneInfoNotFoundError, OSError) as error:
+            raise ValueError("Unknown time zone") from error
+        return self
+
+    def contains(self, timestamp):
+        clock = datetime.fromtimestamp(timestamp, ZoneInfo(self.zone)).strftime("%H:%M")
+        if self.start < self.end:
+            return self.start <= clock < self.end
+        return clock >= self.start or clock < self.end
+
+
 class DeviceSettings(BaseModel):
     alias: str = ""
     mode: Literal["longest first", "manual"] = "longest first"
@@ -280,6 +316,7 @@ class DeviceSettings(BaseModel):
     asr_model: str = ""
     vad_model: str = ""
     llm_model: str = ""
+    llm_busy: LLMBusyTime | None = None
     backend: str = ""
     whisper_device: Literal["cpu", "gpu", "npu"] = "cpu"
 
@@ -328,8 +365,14 @@ class Enrollment(BaseModel):
     inventory: Inventory
 
 
+class Dialogue(BaseModel):
+    prompt: str = Field(max_length=65536)
+    output: str = Field(max_length=65536)
+
+
 class Report(BaseModel):
     lease: str
+    request_load: bool = False
     phase: Literal["video", "photo", "audio", "whisper", "llm"]
     seconds: float = Field(ge=0, allow_inf_nan=False)
     audio_seconds: float = Field(default=0, ge=0, allow_inf_nan=False)
@@ -338,6 +381,7 @@ class Report(BaseModel):
     )
     progress: float = Field(ge=0, le=100)
     detail: str = Field(max_length=4096)
+    dialogue: Dialogue | None = None
     metrics: dict[
         Literal[
             "frame",

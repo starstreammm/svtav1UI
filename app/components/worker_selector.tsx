@@ -11,6 +11,7 @@ type WorkerSelectorProps =
       }
     | {
           kind: "llm";
+          inline?: boolean;
           title: string;
           desc?: string;
           workers: LLMWorker[];
@@ -21,6 +22,7 @@ type WorkerSelectorProps =
 
 export default function WorkerSelector(props: WorkerSelectorProps) {
     const llm = props.kind === "llm";
+    const inline = llm && props.inline;
     const title = llm ? props.title : props.kind === "whisper" ? "Whisper worker" : "Transcode worker";
     const desc = llm ? props.desc : "Automatic lets any eligible worker take this stage.";
     const workers = llm
@@ -31,7 +33,7 @@ export default function WorkerSelector(props: WorkerSelectorProps) {
 
     return (
         <>
-            <SettingItemFrame title={title} desc={desc}>
+            <SettingItemFrame title={title} desc={desc} layout={inline ? "inline" : "row"}>
                 <Select
                     inputProps={{ "aria-label": title }}
                     value={value ?? ""}
@@ -45,7 +47,7 @@ export default function WorkerSelector(props: WorkerSelectorProps) {
                     onChange={({ target }) =>
                         llm ? props.onChange(target.value) : props.onChange(target.value || null)
                     }
-                    sx={{ minWidth: 188, maxWidth: "100%" }}
+                    sx={inline ? { minWidth: 0, flex: 1 } : { minWidth: 188, maxWidth: "100%" }}
                 >
                     {!llm && <MenuItem value="">Automatic</MenuItem>}
                     {value && !selected && (

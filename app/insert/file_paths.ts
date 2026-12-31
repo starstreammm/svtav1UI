@@ -3,6 +3,10 @@ import type { LLMResponse, VideoResponse } from "./models";
 
 type InputFile = VideoResponse | ImageInfo | LLMResponse;
 
+export function isAvif(file: ImageInfo): boolean {
+    return file.path.toLowerCase().endsWith(".avif");
+}
+
 function inputPath(file: InputFile): string {
     if (Array.isArray(file)) return file[0];
     return "info" in file ? file.info.path : file.path;

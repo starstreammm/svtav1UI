@@ -5,7 +5,9 @@ use llama_cpp_2::{
     llama_batch::LlamaBatch,
     model::{params::LlamaModelParams, LlamaChatMessage, LlamaModel},
     sampling::LlamaSampler,
+    token::LlamaToken,
 };
+use minijinja::{context, Environment, Error, ErrorKind};
 use serde_json::Value;
 use std::{
     ffi::{c_char, c_void, CStr, CString},
@@ -94,6 +96,39 @@ pub extern "C" fn svt_configure(handle: &Handle, tokens: u32, temperature: f32) 
     })
 }
 
+// llama_chat_apply_template recognizes built-in formats but cannot pass Jinja variables.
+fn render_without_thinking(
+    model: &LlamaModel,
+    template: &str,
+    messages: &[Value],
+) -> Result<String> {
+    let vocab = model.vocab();
+    let special = |token: LlamaToken| {
+        if token.0 < 0 {
+            return Ok(String::new());
+        }
+        String::from_utf8(vocab.token_to_piece(token, true, None))
+    };
+    let mut env = Environment::new();
+    env.set_trim_blocks(true);
+    env.set_lstrip_blocks(true);
+    env.set_fuel(Some(1_000_000));
+    env.set_unknown_method_callback(minijinja_contrib::pycompat::unknown_method_callback);
+    env.add_function("raise_exception", |message: String| {
+        Err::<(), _>(Error::new(ErrorKind::InvalidOperation, message))
+    });
+    let bos_token = special(vocab.bos())?;
+    let eos_token = special(vocab.eos())?;
+    Ok(env.render_str(
+        template,
+        context! {
+            messages, bos_token, eos_token,
+            add_generation_prompt => true,
+            enable_thinking => false,
+        },
+    )?)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn svt_generate(
     handle: &Handle,
@@ -106,13 +141,19 @@ pub unsafe extern "C" fn svt_generate(
         let model = state.model.as_ref().context("Load a model first")?;
         let messages: Vec<Value> = serde_json::from_slice(CStr::from_ptr(prompt).to_bytes())?;
         let mut chat = Vec::new();
-        for msg in messages {
+        for msg in &messages {
             chat.push(LlamaChatMessage::new(
                 msg["role"].as_str().context("Missing role")?.into(),
                 msg["content"].as_str().context("Missing content")?.into(),
             )?);
         }
-        let formatted = model.apply_chat_template(&model.chat_template(None)?, &chat, true)?;
+        let template = model.chat_template(None)?;
+        let source = template.to_str()?;
+        let formatted = if source.contains("enable_thinking") {
+            render_without_thinking(model, source, &messages)?
+        } else {
+            model.apply_chat_template(&template, &chat, true)?
+        };
         let vocab = model.vocab();
         let tokens = vocab.tokenize(formatted.as_bytes(), false, true);
         let size = model.n_ctx_train().min(tokens.len() as u32 + state.tokens);

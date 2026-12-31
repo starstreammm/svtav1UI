@@ -35,10 +35,17 @@ export function RotateSelector({
     );
 }
 
+const wideLanguageStyle = {
+    width: "14rem",
+    minWidth: 0,
+    "&& .MuiSelect-select": { whiteSpace: "normal", overflowWrap: "anywhere" },
+};
+
 type LanguageSelectorProps = {
     value: LanguageKey | null | undefined;
     onChange: (value: LanguageKey | null) => void;
     clearOnly?: boolean;
+    wide?: boolean;
 } & ({ kind: "source" } | { kind: "destination"; org: LanguageKey | LanguageKey[] | null | undefined });
 
 export function LanguageSelector(props: LanguageSelectorProps) {
@@ -54,7 +61,7 @@ export function LanguageSelector(props: LanguageSelectorProps) {
             disabled={(destination && org == null) || (clearOnly && !value)}
             onChange={(event) => onChange(event.target.value === "null" ? null : event.target.value)}
             displayEmpty
-            sx={{ width: 138, ml: 1 }}
+            sx={props.wide ? wideLanguageStyle : { width: 138, ml: 1 }}
         >
             <MenuItem value="null">None</MenuItem>
             {destination && value && !accepts(value) && (

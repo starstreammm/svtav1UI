@@ -17,17 +17,73 @@ function localTime(seconds: number) {
     return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-export default function WorkerAvailability({ device }: { device: FleetDevice }) {
+export function PauseTimeDialog({
+    device,
+    llm = false,
+    onClose,
+}: {
+    device: FleetDevice;
+    llm?: boolean;
+    onClose: () => void;
+}) {
     const action = useFleetAction();
-    const [value, setValue] = useState<string | null>(null);
-    const deadline = Date.parse(value ?? "") / 1000;
-    const base = `devices/${device.id}`;
-    const blocked = device.virtual && device.offline;
+    const saved = llm && !device.virtual ? device.llm_paused_until : device.deadline;
+    const [value, setValue] = useState(() => (saved ? localTime(saved) : ""));
+    const deadline = Date.parse(value) / 1000;
+    const base = `devices/${device.id}/` + (llm ? "pause-llm" : "alarm");
     const save = (when?: number) =>
         action.mutate(
-            { path: base + "/alarm" + (when ? "?deadline=" + when : "") },
-            { onSuccess: () => setValue(null) },
+            { path: base + (when ? `?${llm ? "until" : "deadline"}=${when}` : "") },
+            { onSuccess: onClose },
         );
+
+    return (
+        <ActionDialog open onClose={action.isPending ? undefined : onClose}>
+            <DialogTitle>
+                {llm ? "Pause LLM until" : "Schedule a pause"} · {deviceName(device)}
+            </DialogTitle>
+            <DialogContent>
+                <TextField
+                    fullWidth
+                    margin="normal"
+                    type="datetime-local"
+                    label="Local date and time"
+                    slotProps={{ inputLabel: { shrink: true } }}
+                    value={value}
+                    onChange={(event) => setValue(event.target.value)}
+                    helperText={
+                        llm
+                            ? "Block new model loads until this time. A loaded model keeps translating until its queue is empty. Daily busy hours still apply."
+                            : "Only tasks expected to finish by this time will start. If any are still running, the device waits for them to finish or be canceled before pausing."
+                    }
+                />
+            </DialogContent>
+            <DialogActions>
+                {saved && (
+                    <Button disabled={action.isPending} onClick={() => save()}>
+                        {llm ? "Clear pause" : "Clear alarm"}
+                    </Button>
+                )}
+                <Button disabled={action.isPending} onClick={onClose}>
+                    Cancel
+                </Button>
+                <Button
+                    data-dialog-confirm
+                    variant="contained"
+                    loading={action.isPending}
+                    disabled={!(deadline > Date.now() / 1000)}
+                    onClick={() => save(deadline)}
+                >
+                    Set
+                </Button>
+            </DialogActions>
+        </ActionDialog>
+    );
+}
+
+export default function WorkerAvailability({ device }: { device: FleetDevice }) {
+    const [open, setOpen] = useState(false);
+    const blocked = device.virtual && device.offline;
     const label = device.deadline
         ? device.deadline <= Date.now() / 1000
             ? "Pausing after current work"
@@ -41,40 +97,12 @@ export default function WorkerAvailability({ device }: { device: FleetDevice }) 
                     aria-label={label}
                     disabled={blocked}
                     color={device.deadline ? "primary" : "default"}
-                    onClick={() => setValue(device.deadline ? localTime(device.deadline) : "")}
+                    onClick={() => setOpen(true)}
                 >
                     <Alarm />
                 </IconButton>
             </Tooltip>
-            {value !== null && (
-                <ActionDialog open onClose={() => setValue(null)}>
-                    <DialogTitle>Schedule a pause · {deviceName(device)}</DialogTitle>
-                    <DialogContent>
-                        <TextField
-                            fullWidth
-                            margin="normal"
-                            type="datetime-local"
-                            label="Local date and time"
-                            slotProps={{ inputLabel: { shrink: true } }}
-                            value={value}
-                            onChange={(event) => setValue(event.target.value)}
-                            helperText="Only tasks expected to finish by this time will start. If any are still running, the device waits for them to finish or be canceled before pausing."
-                        />
-                    </DialogContent>
-                    <DialogActions>
-                        {device.deadline && <Button onClick={() => save()}>Clear alarm</Button>}
-                        <Button onClick={() => setValue(null)}>Cancel</Button>
-                        <Button
-                            data-dialog-confirm
-                            variant="contained"
-                            disabled={action.isPending || !(deadline > Date.now() / 1000)}
-                            onClick={() => save(deadline)}
-                        >
-                            Set
-                        </Button>
-                    </DialogActions>
-                </ActionDialog>
-            )}
+            {open && <PauseTimeDialog device={device} onClose={() => setOpen(false)} />}
         </>
     );
 }

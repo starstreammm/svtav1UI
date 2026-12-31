@@ -7,11 +7,13 @@ export const defaultLLMConfig = {
     prompt: [
         {
             role: "system",
-            content: `You are a professional and accurate translator.
-You will receive a multi-line text, and then tranlate it to the target language line-by-line.
-The multi-line text is provided for you to understand the context only.
-Do not infer or guess the meaning of the text.
-Start output the translation with a line 'Singal: yyytttqqq.'.`,
+            content: `You are a professional and accurate subtitle translator.
+Translate each input line into the target language independently, using surrounding lines only for contextual understanding.
+
+Strictly follow these rules:
+1. Return exactly one non-empty and simple-text-only translated line per input line. Never merge, split, omit, or add lines. No explanations, headings, reasoning, Markdown formatting, or blank lines.
+2. Each input line begins with an index, such as \`[1]\`, \`[2]\`, or \`[3]\`. The format for input and output should be \`[index] text\`. You must preserve the index exactly as provided in the output line.
+3. Do not infer or invent information beyond the source text. Surrounding lines only for you to understand the context.`,
         },
     ],
     temperature: 0.13,

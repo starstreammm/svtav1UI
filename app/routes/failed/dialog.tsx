@@ -10,7 +10,13 @@ import {
     TableCell,
 } from "@mui/material";
 
-export function ErrorDetailsDialog({ onClose, errors }: { onClose: () => void; errors: string[] }) {
+export function ErrorDetailsDialog({
+    onClose,
+    errors,
+}: {
+    onClose: () => void;
+    errors: { stage: string; attempt: number; message: string }[];
+}) {
     return (
         <Dialog open onClose={onClose} maxWidth={false} fullWidth>
             <DialogTitle>Error Details</DialogTitle>
@@ -19,14 +25,16 @@ export function ErrorDetailsDialog({ onClose, errors }: { onClose: () => void; e
                     <Table stickyHeader>
                         <TableHead>
                             <TableRow>
+                                <TableCell>Stage</TableCell>
                                 <TableCell>Attempt</TableCell>
                                 <TableCell sx={{ width: "100%" }}>Error Message</TableCell>
                             </TableRow>
                         </TableHead>
                         <TableBody>
-                            {errors.map((line, index) => (
-                                <TableRow key={index}>
-                                    <TableCell>{index + 1}</TableCell>
+                            {errors.map(({ stage, attempt, message }) => (
+                                <TableRow key={`${stage}-${attempt}`}>
+                                    <TableCell>{stage}</TableCell>
+                                    <TableCell>{attempt}</TableCell>
                                     <TableCell
                                         sx={{
                                             width: "100%",
@@ -34,7 +42,7 @@ export function ErrorDetailsDialog({ onClose, errors }: { onClose: () => void; e
                                             overflowWrap: "anywhere",
                                         }}
                                     >
-                                        {line}
+                                        {message}
                                     </TableCell>
                                 </TableRow>
                             ))}

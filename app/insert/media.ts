@@ -49,11 +49,12 @@ export async function submitTask(
     priority: boolean,
     update?: number,
     signal?: AbortSignal,
+    retry_uid?: number,
 ) {
     try {
         await api.post("task/submit", {
             json: task,
-            searchParams: { priority, update },
+            searchParams: { priority, update, retry_uid },
             timeout: "crf" in task.args ? 3 * 60_000 : 60_000,
             signal,
         });

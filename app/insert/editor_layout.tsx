@@ -1,6 +1,7 @@
-import { Box, DialogContent, DialogTitle, Divider, Typography } from "@mui/material";
+import { Box, DialogContent, DialogTitle, Divider, Paper, Typography } from "@mui/material";
 import type { ReactNode } from "react";
 import Dialog from "~/components/action_dialog";
+import { NobarOverflow } from "~/components/frame";
 import { islandGap } from "~/theme";
 
 export function EditorDialog({
@@ -41,7 +42,10 @@ export function EditorContent({
                         xs: "1fr",
                         md: layout === "video" ? "1.1fr 1.1fr 0.9fr" : "2fr 3fr",
                     },
-                    gridTemplateRows: { md: layout === "photo" ? "auto minmax(0, 1fr)" : "minmax(0, 1fr)" },
+                    gridTemplateRows: {
+                        xs: layout === "video" ? "auto auto fit-content(70dvh)" : undefined,
+                        md: layout === "photo" ? "auto minmax(0, 1fr)" : "minmax(0, 1fr)",
+                    },
                     height: { md: "100%" },
                     gap: islandGap,
                     "& > .island": {
@@ -60,6 +64,15 @@ export function EditorContent({
                 {children}
             </Box>
         </DialogContent>
+    );
+}
+
+export function EditorSettings({ children }: { children: ReactNode }) {
+    return (
+        <Paper className="island">
+            <IslandHeader title="Settings" />
+            <NobarOverflow>{children}</NobarOverflow>
+        </Paper>
     );
 }
 

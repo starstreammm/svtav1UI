@@ -97,6 +97,7 @@ export interface LLMTranslateArgs {
 
 export interface LLMTaskInfo {
     worker_id?: string | null;
+    overwrite?: boolean;
     input: string; // Path
     output: string; // Path
     args: LLMTranslateArgs;

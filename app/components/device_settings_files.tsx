@@ -24,7 +24,10 @@ function matchesConfig<T extends Config>(value: unknown, config: T): value is T 
     const fields = Object.keys(config);
     const data = value as Record<string, unknown>;
     if (Object.keys(data).length !== fields.length) return false;
-    if (!fields.every((field) => field === "rules" || typeof data[field] === "string")) return false;
+    if (
+        !fields.every((field) => field === "rules" || field === "llm_busy" || typeof data[field] === "string")
+    )
+        return false;
     if ("base_url" in config) {
         return (
             typeof data.base_url === "string" &&
@@ -32,6 +35,15 @@ function matchesConfig<T extends Config>(value: unknown, config: T): value is T 
             !!String(data.alias).trim() &&
             !!String(data.model).trim()
         );
+    }
+    if (data.llm_busy !== null) {
+        const busy = data.llm_busy;
+        if (!busy || typeof busy !== "object" || Object.keys(busy).length !== 3) return false;
+        const { start, end, zone } = busy as Record<string, unknown>;
+        const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+        if (typeof start !== "string" || !clock.test(start)) return false;
+        if (typeof end !== "string" || !clock.test(end) || start === end) return false;
+        if (typeof zone !== "string" || !zone.trim()) return false;
     }
     return (
         (data.mode === "longest first" || data.mode === "manual") &&
@@ -72,6 +84,10 @@ export default function DeviceSettingsFiles<T extends Config>({
         if (!file.name.toLowerCase().endsWith(".json")) return pushError("Choose a .json file.");
         try {
             const data: unknown = JSON.parse(await file.text());
+            // Settings exported before daily load windows have no llm_busy field.
+            if ("llm_busy" in config && data && typeof data === "object" && !("llm_busy" in data)) {
+                Object.assign(data, { llm_busy: null });
+            }
             if (!matchesConfig(data, config)) {
                 pushError("This file does not contain valid settings for this device type.");
                 return;

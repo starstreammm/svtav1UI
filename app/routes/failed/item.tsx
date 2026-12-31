@@ -1,50 +1,54 @@
 import { IconButton, Tooltip } from "@mui/material";
 import InfoOutlineRoundedIcon from "@mui/icons-material/InfoOutlineRounded";
-import ReplayRoundedIcon from "@mui/icons-material/ReplayRounded";
 import { useState } from "react";
-import { TaskRow, TaskDialog } from "~/components/task_list";
+import StageAction from "~/components/stage_action";
+import { stageLabel, TaskRow } from "~/components/task_list";
 import type { ApiFailed } from "~/models/failed";
-import TaskDetails from "~/components/task_details";
-import VideoInsert from "~/insert/video";
-import ImageInsert from "~/insert/image";
-import LLMInsert from "~/insert/llm";
+import { stages, type TaskGroup } from "~/models/waiting";
+import TaskEditor from "~/insert/task_editor";
 import { ErrorDetailsDialog } from "./dialog";
 
 export default function FailedItem({
     task,
     lock,
     onDelete,
+    refresh,
 }: {
-    task: ApiFailed;
-    lock: string | null;
+    task: TaskGroup<ApiFailed>;
+    lock: (part: ApiFailed) => string | null;
     onDelete: () => void;
+    refresh: () => void;
 }) {
-    const [error, setError] = useState<boolean>(false);
-    const [insert, setInsert] = useState<boolean>(false);
-    const [details, setDetails] = useState(false);
+    const [error, setError] = useState(false);
+    const [insert, setInsert] = useState<ApiFailed | null>(null);
+    const parts = stages<ApiFailed>(task);
 
     const retry = {
-        onCancel: () => setInsert(false),
+        onCancel: () => setInsert(null),
         onClose: () => {
-            setInsert(false);
-            onDelete();
+            setInsert(null);
+            if (insert?.linked) refresh();
+            else onDelete();
         },
     };
 
     return (
         <>
-            {error && <ErrorDetailsDialog onClose={() => setError(false)} errors={task.error} />}
-            {insert &&
-                (task.type === "photo" ? (
-                    <ImageInsert retry_task={task} {...retry} />
-                ) : task.type === "llm" ? (
-                    <LLMInsert retry_task={task} {...retry} />
-                ) : (
-                    <VideoInsert retry_task={task} {...retry} />
-                ))}
+            {error && (
+                <ErrorDetailsDialog
+                    onClose={() => setError(false)}
+                    errors={parts.flatMap((part) =>
+                        part.error.map((message, index) => ({
+                            stage: stageLabel(part),
+                            attempt: index + 1,
+                            message,
+                        })),
+                    )}
+                />
+            )}
+            {insert && <TaskEditor task={insert} {...retry} />}
             <TaskRow
                 task={task}
-                onOpen={() => setDetails(true)}
                 onDelete={onDelete}
                 actions={
                     <>
@@ -53,25 +57,10 @@ export default function FailedItem({
                                 <InfoOutlineRoundedIcon />
                             </IconButton>
                         </Tooltip>
-                        <Tooltip title={lock ?? "Retry task"}>
-                            <span>
-                                <IconButton
-                                    disabled={lock !== null}
-                                    aria-label="Retry task"
-                                    onClick={() => setInsert(true)}
-                                >
-                                    <ReplayRoundedIcon />
-                                </IconButton>
-                            </span>
-                        </Tooltip>
+                        <StageAction action="Retry" parts={parts} lock={lock} onSelect={setInsert} />
                     </>
                 }
             />
-            {details && (
-                <TaskDialog task={task} onClose={() => setDetails(false)}>
-                    <TaskDetails task={task} />
-                </TaskDialog>
-            )}
         </>
     );
 }

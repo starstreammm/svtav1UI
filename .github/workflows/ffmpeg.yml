@@ -1,0 +1,53 @@
+name: Compile FFmpeg and FFprobe
+
+on:
+    workflow_dispatch:
+        inputs:
+            platform:
+                description: Linux architecture to rebuild
+                type: choice
+                options: [both, amd64, arm64]
+                default: both
+            revision:
+                description: Commit containing the build script (defaults to the selected ref)
+                type: string
+
+permissions:
+    contents: read
+
+jobs:
+    compile:
+        strategy:
+            fail-fast: false
+            matrix:
+                platform: >-
+                    ${{ inputs.platform == 'both' && fromJSON('["amd64","arm64"]')
+                        || fromJSON(format('["{0}"]', inputs.platform)) }}
+        runs-on: ${{ matrix.platform == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-latest' }}
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  ref: ${{ inputs.revision || github.sha }}
+                  persist-credentials: false
+            - name: Install native FFmpeg build dependencies
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y --no-install-recommends \
+                      build-essential cmake meson ninja-build nasm pkg-config \
+                      autoconf automake libtool git ca-certificates \
+                      zlib1g-dev libbz2-dev liblzma-dev
+            - name: Compile static FFmpeg and FFprobe on the runner
+              run: bash docker/build-ffmpeg.sh
+            # Cache entries are immutable. Each successful rebuild supersedes the previous key.
+            - uses: actions/cache/save@v6
+              with:
+                  path: &cache-path build/ffmpeg/${{ matrix.platform == 'arm64' && 'arm' || 'amd' }}
+                  key: &cache-key ffmpeg-${{ hashFiles('docker/build-ffmpeg.sh') }}-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+            # Cache save failures can be warnings. Require this run's entry, not an older build.
+            - name: Confirm the new cache is available
+              uses: actions/cache/restore@v6
+              with:
+                  path: *cache-path
+                  key: *cache-key
+                  lookup-only: true
+                  fail-on-cache-miss: true

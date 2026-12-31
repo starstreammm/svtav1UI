@@ -6,16 +6,15 @@ import { useRef, useState, useEffect, useMemo } from "react";
 import { useNavigate } from "react-router";
 
 import type { VideoTaskInfo, VideoTranscodeArgs } from "~/models/task";
-import type { VideoWaiting } from "~/models/waiting";
 import { mediaWorkerLock, useFunctionHealth, useHealthQuery } from "~/hooks/health";
-import type { VideoResponse, VideoInsertConfig } from "../models";
+import type { EditorProps, VideoResponse, VideoInsertConfig } from "../models";
 import { pushError, pushMsg } from "~/components/error_popout";
 import { useOutputDirectory } from "~/components/path_dialog";
 import { isValidDestination } from "~/components/select";
 import { useTaskSettings } from "~/hooks/settings";
 import { fetchMultiTaskInfo, videoTaskLock, videoType } from "./function";
 import { probeInputs, submitTask } from "../media";
-import InputPart from "../file_selector";
+import FileSelector from "../file_selector";
 import { appendUniqueFiles, findDuplicatePath } from "../file_paths";
 import { SingleOutput, MultiOutput } from "./output";
 import SettingsPart from "./settings";
@@ -26,20 +25,15 @@ export default function VideoInsertTaskDialog({
     startWithSubtitlesOnly = false,
     onClose,
     onCancel,
-}: {
-    retry_task?: VideoTaskInfo;
-    edit_task?: VideoWaiting;
-    startWithSubtitlesOnly?: boolean;
-    onClose: () => void;
-    onCancel: () => void;
-}) {
+}: EditorProps<VideoTaskInfo> & { startWithSubtitlesOnly?: boolean }) {
     const navigate = useNavigate();
     const health = useFunctionHealth();
     const { data } = useHealthQuery(false);
     const initialTask = edit_task ?? retry_task;
+    const retryUid = retry_task?.linked ? retry_task.uid : undefined;
     const subtitlesOnly = initialTask ? !initialTask.type.includes("video") : startWithSubtitlesOnly;
 
-    const { settings, setSettings, isError, reset } = useTaskSettings(initialTask?.settings);
+    const { settings, setSettings, isError, refetchDefaults } = useTaskSettings(initialTask?.settings);
     const [config, setConfig] = useState<VideoInsertConfig>(() => ({
         priority: false,
         transcode_worker_id: initialTask?.transcode_worker_id ?? null,
@@ -47,7 +41,7 @@ export default function VideoInsertTaskDialog({
         llm_worker_id: initialTask?.llm_worker_id ?? null,
         multi_in_one: (initialTask?.input.length ?? 0) > 1,
         only_subtitle: subtitlesOnly,
-        allow_av1: subtitlesOnly || initialTask?.input.some(file => file.codec === "av1") === true,
+        allow_av1: subtitlesOnly || initialTask?.input.some((file) => file.codec === "av1") === true,
         rotate: initialTask?.args.rotate ?? null,
         subtitle: initialTask?.args.subtitle ?? (subtitlesOnly ? null : undefined),
         tran: initialTask?.args.tran ?? null,
@@ -57,8 +51,8 @@ export default function VideoInsertTaskDialog({
         config.multi_in_one ? "multi-output" : "output",
         initialTask?.output.slice(0, initialTask.output.lastIndexOf("/") + 1),
     );
-    const [allFiles, setFiles] = useState<VideoResponse[]>(() =>
-        initialTask?.input.map(info => ({ info, args: initialTask.args })) ?? []
+    const [allFiles, setFiles] = useState<VideoResponse[]>(
+        () => initialTask?.input.map((info) => ({ info, args: initialTask.args })) ?? [],
     );
     const files = useMemo(
         () => (config.allow_av1 ? allFiles : allFiles.filter((file) => file.info.codec !== "av1")),
@@ -74,11 +68,14 @@ export default function VideoInsertTaskDialog({
     useEffect(() => {
         if (!config.multi_in_one) return;
         if (files.length === 0) {
-            setConfig(prev => ({ ...prev, multi_in_one: false }));
+            setConfig((prev) => ({ ...prev, multi_in_one: false }));
             return;
         }
-        if (initialTask && files.length === initialTask.input.length &&
-            files.every((file, index) => file.info === initialTask.input[index])) {
+        if (
+            initialTask &&
+            files.length === initialTask.input.length &&
+            files.every((file, index) => file.info === initialTask.input[index])
+        ) {
             setLoadingMultiArgs(false);
             setMultiTaskArgs(initialTask.args);
             return;
@@ -86,10 +83,10 @@ export default function VideoInsertTaskDialog({
 
         let active = true;
         setLoadingMultiArgs(true);
-        fetchMultiTaskInfo(files.map(file => file.info))
-            .then(args => {
+        fetchMultiTaskInfo(files.map((file) => file.info))
+            .then((args) => {
                 if (active) {
-                    setMultiTaskArgs(prev => ({
+                    setMultiTaskArgs((prev) => ({
                         ...args,
                         subtitle: prev?.subtitle ?? files[0].args.subtitle,
                         tran: prev?.tran ?? files[0].args.tran,
@@ -99,18 +96,22 @@ export default function VideoInsertTaskDialog({
                 }
             })
             .catch(() => {
-                if (active) setConfig(prev => ({ ...prev, multi_in_one: false }));
+                if (active) setConfig((prev) => ({ ...prev, multi_in_one: false }));
             });
-        return () => { active = false; };
+        return () => {
+            active = false;
+        };
     }, [config.multi_in_one, files, initialTask]);
 
     if (!settings) return <TaskSettingsStatus isError={isError} onCancel={onCancel} />;
 
     const duplicatePath = findDuplicatePath(files);
     const taskArgs = config.multi_in_one
-        ? (multiTaskArgs ? [multiTaskArgs] : [])
-        : files.map(file => file.args);
-    const editArgs = edit_task && taskArgs[0];
+        ? multiTaskArgs
+            ? [multiTaskArgs]
+            : []
+        : files.map((file) => file.args);
+    const editArgs = (edit_task || retryUid) && taskArgs[0];
     const llmWorkerId = config.llm_worker_id ?? data?.llm_default;
     const llmWorker = data?.llm_workers.find((worker) => worker.id === llmWorkerId);
     const hasSubtitles = taskArgs.some((args) => !!args.subtitle);
@@ -124,19 +125,21 @@ export default function VideoInsertTaskDialog({
         (args) => args.tran && (!args.subtitle || !isValidDestination([args.subtitle], args.tran)),
     );
     const lock =
-        config.subtitle !== undefined && taskArgs.length > 0 && !hasSubtitles
-            ? "Select a subtitle language."
-            : invalidTranslation
-              ? "Choose a different translation language."
-              : ((config.only_subtitle ? health.whisper : health.video) ??
-                videoTaskLock(health, taskArgs, config.only_subtitle) ??
-                (config.only_subtitle
-                    ? null
-                    : mediaWorkerLock(data?.media_workers, "video", config.transcode_worker_id)) ??
-                (hasSubtitles
-                    ? mediaWorkerLock(data?.media_workers, "whisper", config.whisper_worker_id)
-                    : null) ??
-                (taskArgs.some((args) => args.tran) && !llmWorker ? "Choose an LLM worker." : null));
+        initialTask?.linked && !subtitlesOnly && hasSubtitles
+            ? "Edit subtitles on the separate subtitle stage."
+            : config.subtitle !== undefined && taskArgs.length > 0 && !hasSubtitles
+              ? "Select a subtitle language."
+              : invalidTranslation
+                ? "Choose a different translation language."
+                : ((config.only_subtitle ? health.whisper : health.video) ??
+                  videoTaskLock(health, taskArgs, config.only_subtitle) ??
+                  (config.only_subtitle
+                      ? null
+                      : mediaWorkerLock(data?.media_workers, "video", config.transcode_worker_id)) ??
+                  (hasSubtitles
+                      ? mediaWorkerLock(data?.media_workers, "whisper", config.whisper_worker_id)
+                      : null) ??
+                  (taskArgs.some((args) => args.tran) && !llmWorker ? "Choose an LLM worker." : null));
     const canSubmit =
         !!directory.value &&
         files.length > 0 &&
@@ -159,7 +162,7 @@ export default function VideoInsertTaskDialog({
             onClose();
         };
 
-        if (edit_task || config.multi_in_one) {
+        if (edit_task || retryUid || config.multi_in_one) {
             const output = config.multi_in_one ? output_path["path"] : output_path[files[0].info.path];
             if (!output) {
                 setInserting(false);
@@ -176,10 +179,16 @@ export default function VideoInsertTaskDialog({
                 },
                 config.priority,
                 edit_task?.uid,
+                undefined,
+                retryUid,
             ).then(
                 () => {
                     pushMsg(
-                        edit_task ? "Video task updated." : "Inserted multi-input task successfully.",
+                        edit_task
+                            ? "Video task updated."
+                            : retryUid
+                              ? "Stage requeued."
+                              : "Inserted multi-input task successfully.",
                         "success",
                     );
                     onEnd();
@@ -225,7 +234,7 @@ export default function VideoInsertTaskDialog({
                 }
             });
         }
-    }
+    };
 
     const cancel = inserting
         ? undefined
@@ -237,40 +246,34 @@ export default function VideoInsertTaskDialog({
     return (
         <EditorDialog title={edit_task ? "Edit Task" : "Add Video Task(s)"} onClose={cancel}>
             <EditorContent layout="video">
-                <Paper className="island">
-                    <InputPart
-                        type="video"
-                        locked={!!edit_task}
-                        duplicatePath={duplicatePath}
-                        disable_remove={retry_task ? retry_task.input.length : 0}
-                        config={config}
-                        setConfig={setConfig}
-                        files={allFiles}
-                        visibleVideos={files}
-                        setFiles={setFiles}
-                        onInsert={async (paths) => {
-                            abortControllerRef.current = new AbortController();
-                            let newFiles = await probeInputs(
-                                "video",
-                                paths,
-                                abortControllerRef.current.signal,
-                            );
-                            if (config.subtitle) {
-                                newFiles = newFiles.map((file) => ({
-                                    ...file,
-                                    args: {
-                                        ...file.args,
-                                        subtitle: config.subtitle ?? null,
-                                        tran: config.tran,
-                                        tran_inmediate: config.tran_inmediate,
-                                    },
-                                }));
-                            }
-                            setFiles((prev) => appendUniqueFiles(prev, newFiles));
-                        }}
-                        onAddNewCancel={() => abortControllerRef.current?.abort()}
-                    />
-                </Paper>
+                <FileSelector
+                    type="video"
+                    locked={!!edit_task || !!retryUid}
+                    duplicatePath={duplicatePath}
+                    disable_remove={retry_task ? retry_task.input.length : 0}
+                    config={config}
+                    setConfig={setConfig}
+                    files={allFiles}
+                    visibleVideos={files}
+                    setFiles={setFiles}
+                    onInsert={async (paths) => {
+                        abortControllerRef.current = new AbortController();
+                        let newFiles = await probeInputs("video", paths, abortControllerRef.current.signal);
+                        if (config.subtitle) {
+                            newFiles = newFiles.map((file) => ({
+                                ...file,
+                                args: {
+                                    ...file.args,
+                                    subtitle: config.subtitle ?? null,
+                                    tran: config.tran,
+                                    tran_inmediate: config.tran_inmediate,
+                                },
+                            }));
+                        }
+                        setFiles((prev) => appendUniqueFiles(prev, newFiles));
+                    }}
+                    onAddNewCancel={() => abortControllerRef.current?.abort()}
+                />
                 <Paper className="island">
                     {config.multi_in_one ? (
                         multiTaskArgs &&
@@ -298,38 +301,43 @@ export default function VideoInsertTaskDialog({
                         />
                     )}
                 </Paper>
-                <Paper className="island">
-                    <SettingsPart
-                        llmWorker={llmWorker}
-                        hasSubtitles={hasSubtitles}
-                        settings={settings}
-                        setSettings={setSettings}
-                        onReset={reset}
-                        updateArgs={(update) => {
-                            if (config.multi_in_one) {
-                                setMultiTaskArgs((prev) => prev && update(prev));
-                            } else {
-                                setFiles((prev) =>
-                                    prev.map((file) => ({ info: file.info, args: update(file.args) })),
-                                );
-                            }
-                        }}
-                        config={
-                            editArgs
-                                ? {
-                                      ...config,
-                                      rotate: editArgs.rotate,
-                                      subtitle:
-                                          editArgs.subtitle ??
-                                          (config.subtitle === undefined ? undefined : null),
-                                      tran: editArgs.tran,
-                                      tran_inmediate: editArgs.tran_inmediate,
-                                  }
-                                : config
+                <SettingsPart
+                    linked={initialTask?.linked}
+                    llmWorker={llmWorker}
+                    hasSubtitles={hasSubtitles}
+                    settings={settings}
+                    setSettings={setSettings}
+                    onReset={async (section) => {
+                        const result = await refetchDefaults();
+                        if (!result.isSuccess) return false;
+                        const { overwrite, delete_source, retry, crf, cpu_used, ...video } = result.data;
+                        const defaults = section === "settings" ? { overwrite, delete_source, retry } : video;
+                        setSettings((current) => ({ ...(current ?? settings), ...defaults }));
+                        return true;
+                    }}
+                    updateArgs={(update) => {
+                        if (config.multi_in_one) {
+                            setMultiTaskArgs((prev) => prev && update(prev));
+                        } else {
+                            setFiles((prev) =>
+                                prev.map((file) => ({ info: file.info, args: update(file.args) })),
+                            );
                         }
-                        setConfig={setConfig}
-                    />
-                </Paper>
+                    }}
+                    config={
+                        editArgs
+                            ? {
+                                  ...config,
+                                  rotate: editArgs.rotate,
+                                  subtitle:
+                                      editArgs.subtitle ?? (config.subtitle === undefined ? undefined : null),
+                                  tran: editArgs.tran,
+                                  tran_inmediate: editArgs.tran_inmediate,
+                              }
+                            : config
+                    }
+                    setConfig={setConfig}
+                />
             </EditorContent>
             <EditorActions
                 editing={!!edit_task}

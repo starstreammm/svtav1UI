@@ -11,6 +11,8 @@ export interface Device {
     id: string;
     virtual: false;
     local_llm: boolean;
+    llm_paused_until: number | null;
+    llm_load_blocked: boolean;
     setup_pending: boolean;
     instant: boolean;
     paused: boolean;
@@ -45,6 +47,7 @@ export interface Device {
         rules: Rule[];
         backend: string;
         llm_model: string;
+        llm_busy: { start: string; end: string; zone: string } | null;
         asr_model: string;
         vad_model: string;
         whisper_device: "cpu" | "gpu" | "npu";

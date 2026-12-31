@@ -44,9 +44,11 @@ In the manager and AIO images, `tini` runs as PID 1 and forwards Docker's `SIGTE
 - **Separate worker:** [Pair once](../README.md#separate-manager-and-worker) before starting the background service. Enter a hostname or IP reachable from the worker container in **Device → Add device**. If the manager publishes different host ports, append `--port TLS,MTLS` to the pairing command, for example `--port 43300,43301`. In a shared Compose network use `manager`, not `127.0.0.1`, which points to the worker itself.
 - **Shared storage:** Set `MEDIA_DIR` to the same underlying storage on each host. The templates use `/media` everywhere. If a native worker sees a different mount point, configure a [path rule](../README.md#shared-paths). Model paths remain local to the worker.
 
-Manager volumes mount at `/app/manager/data` and contain the database and fleet CA. Worker volumes mount at `/var/lib/svt-worker` via `SVT_WORKER_DATA`. Never share an identity volume between workers. Keep the same Compose project name and volume names across upgrades. AIO and the standalone manager use different volumes; switching templates does not transfer state.
+Manager volumes mount at `/app/manager/data` and contain the database and fleet CA. Worker volumes mount at `/var/lib/svt-worker` via `SVT_WORKER_DATA`. Never share an identity volume between workers. Reuse the same Compose project and volumes only for compatible upgrades. AIO and the standalone manager use different volumes; switching templates does not transfer state.
 
-Before upgrading, pause each worker, let current tasks and manager-side translations finish and back up the stopped manager's data volume. Keep the database and CA together. Pull and recreate the service with the same template, for example:
+**Upgrading from v7 or earlier (including RC2):** Finish outstanding work, export device settings and record global settings and provider credentials securely. Back up the stopped manager and worker volumes. Use a new manager volume and, for AIO, a new worker identity volume. Pair workers again and restore settings. No history, credentials or settings are imported. Keep the old volumes for rollback.
+
+**Upgrading an existing v8 installation:** Pause each worker, let current tasks and manager-side translations finish and back up the stopped manager's data volume. Keep the database and CA together. Pull and recreate the service with the same template, for example:
 
 ```sh
 docker compose -f docker/compose/aio.yml pull
@@ -54,9 +56,6 @@ docker compose -f docker/compose/aio.yml up -d
 ```
 
 Use matching manager and worker releases. The [SQLite initializer](06_manager_queue.md#state-and-storage) creates the entire schema and seeds the UID sequence in one transaction **only on an empty database**. It does not patch or repair existing schemas.
-
-- **Existing v7 installation:** keep the database, fleet CA and worker identities. Devices appear offline until they reconnect.
-- **v6 or earlier:** the manager refuses to initialize an empty v7 database alongside v6. Before upgrading, finish outstanding work and record settings, path rules and model locations. Start with a new manager volume; no history, settings or credentials are imported. Pair workers again and restore their settings. For AIO, use a new identity volume for automatic pairing. Keep the old volumes as backups.
 
 ## Native release archives
 
@@ -113,9 +112,9 @@ Before tagging, replace [RELEASE_NOTES.md](RELEASE_NOTES.md) with a brief summar
 
 The `macos-arm64` job requires a registered runner with the `self-hosted`, `macOS` and `ARM64` labels. Start it on an Apple silicon Mac with the [inference build prerequisites](../README.md#inference-plugins) before pushing release tags. Only push trusted revisions: the workflow runs their build scripts directly on the Mac. Linux and Windows jobs still use GitHub-hosted runners.
 
-A Git tag push starts the workflow. The web job packages the SPA. Native runners build the workers and inference libraries. A separate [FFmpeg job](15_ffmpeg.md) compiles both media tools on each Linux architecture for Docker only. The publish job builds all three multi-platform images for `linux/amd64` and `linux/arm64`, creates the GitHub release, then copies the images to both `docker.io/starstreammm/svtav1ui` and `ghcr.io/starstreammm/svtav1ui`.
+A Git tag push starts the workflow. The web job packages the SPA. Native runners build the workers and inference libraries. The workflow checks the [FFmpeg caches](15_ffmpeg.md#github-actions-cache) for both Linux architectures and waits for any missing builds. The publish job restores the cached tools, builds all three multi-platform images for `linux/amd64` and `linux/arm64`, creates the GitHub release, then copies the images to both `docker.io/starstreammm/svtav1ui` and `ghcr.io/starstreammm/svtav1ui`.
 
-Build jobs use temporary Actions artifacts to transfer files between runners. The publish job extracts the Linux workers from the release archives for the images. After successful publication, a cleanup job removes the temporary artifacts from that run, leaving the archives on the GitHub release. Failed runs retain their inputs for retries.
+Only the WebUI and native release archives use temporary Actions artifacts. The publish job extracts the Linux workers from the release archives for the images. After successful publication, a cleanup job removes the temporary artifacts from that run, leaving the archives on the GitHub release and the FFmpeg caches available for later tags. Failed runs retain their inputs for retries.
 
 | Git tag example | Versioned tags published on both registries | Moving tags updated |
 | --- | --- | --- |

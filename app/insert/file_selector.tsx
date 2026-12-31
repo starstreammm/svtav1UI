@@ -1,5 +1,6 @@
 import {
     Box,
+    Paper,
     Typography,
     Button,
     Switch,
@@ -18,7 +19,6 @@ import ClearAllRoundedIcon from "@mui/icons-material/ClearAllRounded";
 import AddRoundedIcon from "@mui/icons-material/AddRounded";
 import ExpandLessRoundedIcon from "@mui/icons-material/ExpandLessRounded";
 import ExpandMoreRoundedIcon from "@mui/icons-material/ExpandMoreRounded";
-import BlurOnRoundedIcon from "@mui/icons-material/BlurOnRounded";
 import RemoveCircleRoundedIcon from "@mui/icons-material/RemoveCircleRounded";
 import WarningAmberRoundedIcon from "@mui/icons-material/WarningAmberRounded";
 
@@ -34,25 +34,39 @@ import PathDialog from "~/components/path_dialog";
 import { NobarOverflow } from "~/components/frame";
 import { MediaInfo } from "~/components/task_info";
 import { IslandHeader } from "./editor_layout";
+import { isAvif } from "./file_paths";
 
 type FileSelectorProps = {
-    disable_remove: number;
     locked?: boolean;
     duplicatePath?: string;
     onInsert: (path: string | string[]) => Promise<void>;
     onAddNewCancel?: () => void;
     onAddingChange?: (adding: boolean) => void;
 } & (
-    | { type: "image"; files: ImageInfo[]; setFiles: Dispatch<SetStateAction<ImageInfo[]>> }
+    | {
+          type: "image";
+          requiredPaths: ReadonlySet<string>;
+          showAvif: boolean;
+          setShowAvif: (show: boolean) => void;
+          files: ImageInfo[];
+          visibleImages: ImageInfo[];
+          setFiles: Dispatch<SetStateAction<ImageInfo[]>>;
+      }
     | {
           type: "video";
+          disable_remove: number;
           config: VideoInsertConfig;
           setConfig: Dispatch<SetStateAction<VideoInsertConfig>>;
           files: VideoResponse[];
           visibleVideos: VideoResponse[];
           setFiles: Dispatch<SetStateAction<VideoResponse[]>>;
       }
-    | { type: "llm"; files: LLMResponse[]; setFiles: Dispatch<SetStateAction<LLMResponse[]>> }
+    | {
+          type: "llm";
+          disable_remove: number;
+          files: LLMResponse[];
+          setFiles: Dispatch<SetStateAction<LLMResponse[]>>;
+      }
 );
 
 export default function FileSelector(props: FileSelectorProps) {
@@ -65,14 +79,7 @@ export default function FileSelector(props: FileSelectorProps) {
     };
 
     return (
-        <Box
-            sx={{
-                display: "flex",
-                flexDirection: "column",
-                gap: 1,
-                height: "100%",
-            }}
-        >
+        <Paper className="island">
             <FileSelectorTitle {...props} onAdd={picker === "adding" ? undefined : openPicker} />
             {props.duplicatePath !== undefined && (
                 <Typography color="error" variant="body2" role="alert">
@@ -90,19 +97,17 @@ export default function FileSelector(props: FileSelectorProps) {
                             source.initialIndex === source.index
                         )
                             return;
-                        // Sortable indices exclude hidden AV1 files.
-                        const from =
-                            props.type === "video"
-                                ? props.files.indexOf(props.visibleVideos[source.initialIndex])
-                                : source.initialIndex;
-                        const to =
-                            props.type === "video"
-                                ? props.files.indexOf(props.visibleVideos[source.index])
-                                : source.index;
+                        // Sortable indices exclude hidden AV1 and AVIF inputs.
+                        function fileIndex(index: number) {
+                            if (props.type === "video")
+                                return props.files.indexOf(props.visibleVideos[index]);
+                            if (props.type === "image")
+                                return props.files.indexOf(props.visibleImages[index]);
+                            return index;
+                        }
+                        const from = fileIndex(source.initialIndex);
+                        const to = fileIndex(source.index);
                         props.setFiles(<T,>(files: T[]) => arrayMove(files, from, to));
-                    }}
-                    onDragStart={() => {
-                        if (props.type !== "video") setExtend(null);
                     }}
                 >
                     {props.type === "video" &&
@@ -123,17 +128,17 @@ export default function FileSelector(props: FileSelectorProps) {
                             />
                         ))}
                     {props.type === "image" &&
-                        props.files.map((task, index) => (
+                        props.visibleImages.map((task, index) => (
                             <FileSelectorItem
                                 key={task.path}
                                 type="image"
-                                disable_remove={index < props.disable_remove}
+                                disable_remove={props.requiredPaths.has(task.path)}
                                 info={task}
                                 path={task.path}
                                 index={index}
                                 extend={extend}
                                 setExtend={setExtend}
-                                onDelete={() => props.setFiles(props.files.filter((_, i) => i !== index))}
+                                onDelete={() => props.setFiles(props.files.filter((file) => file !== task))}
                             />
                         ))}
                     {props.type === "llm" &&
@@ -166,12 +171,41 @@ export default function FileSelector(props: FileSelectorProps) {
                     />
                 )}
             </NobarOverflow>
-        </Box>
+        </Paper>
+    );
+}
+
+function InputSwitch({
+    title,
+    checked,
+    disabled,
+    onChange,
+}: {
+    title: string;
+    checked: boolean;
+    disabled?: boolean;
+    onChange: (checked: boolean) => void;
+}) {
+    return (
+        <Typography component="label" variant="body2" color="text.secondary">
+            {title}
+            <Switch
+                size="small"
+                checked={checked}
+                disabled={disabled}
+                onChange={(_, value) => onChange(value)}
+            />
+        </Typography>
     );
 }
 
 function FileSelectorTitle(props: FileSelectorProps & { onAdd?: () => void }) {
-    const count = props.type === "video" ? props.visibleVideos.length : props.files.length;
+    const count =
+        props.type === "video"
+            ? props.visibleVideos.length
+            : props.type === "image"
+              ? props.visibleImages.length
+              : props.files.length;
     const clear = () => props.setFiles([]);
 
     return (
@@ -179,7 +213,7 @@ function FileSelectorTitle(props: FileSelectorProps & { onAdd?: () => void }) {
             title={`Input(s) · ${count} ${count === 1 ? "file" : "files"}`}
             divider={props.type === "video"}
         >
-            {props.type === "video" && (
+            {props.type !== "llm" && (
                 <Box
                     sx={{
                         display: "flex",
@@ -192,28 +226,30 @@ function FileSelectorTitle(props: FileSelectorProps & { onAdd?: () => void }) {
                         },
                     }}
                 >
-                    <Typography component="label" variant="body2" color="text.secondary">
-                        Show AV1
-                        <Switch
-                            size="small"
-                            checked={props.config.allow_av1}
-                            onChange={(_, checked) =>
-                                props.setConfig({ ...props.config, allow_av1: checked })
-                            }
-                            disabled={props.locked || props.config.only_subtitle}
+                    {props.type === "image" ? (
+                        <InputSwitch
+                            title="Show AVIF"
+                            checked={props.showAvif}
+                            onChange={props.setShowAvif}
                         />
-                    </Typography>
-                    <Typography component="label" variant="body2" color="text.secondary">
-                        Merge
-                        <Switch
-                            size="small"
-                            checked={props.config.multi_in_one}
-                            onChange={(_, checked) =>
-                                props.setConfig({ ...props.config, multi_in_one: checked })
-                            }
-                            disabled={props.locked || props.config.only_subtitle}
-                        />
-                    </Typography>
+                    ) : (
+                        <>
+                            <InputSwitch
+                                title="Show AV1"
+                                checked={props.config.allow_av1}
+                                onChange={(allow_av1) => props.setConfig({ ...props.config, allow_av1 })}
+                                disabled={props.locked || props.config.only_subtitle}
+                            />
+                            <InputSwitch
+                                title="Merge"
+                                checked={props.config.multi_in_one}
+                                onChange={(multi_in_one) =>
+                                    props.setConfig({ ...props.config, multi_in_one })
+                                }
+                                disabled={props.locked || props.config.only_subtitle}
+                            />
+                        </>
+                    )}
                 </Box>
             )}
             <Box sx={{ display: "flex", alignItems: "center", gap: { xs: 2, lg: 3 } }}>
@@ -259,10 +295,10 @@ function FileSelectorItem(props: FileSelectorItemProps) {
     const warning =
         props.type === "video" && props.info.codec === "av1"
             ? "The original codec is AV1."
-            : props.type === "image" && props.path.endsWith(".avif")
+            : props.type === "image" && isAvif(props.info)
               ? "The original image is AVIF format."
               : null;
-    const { ref, handleRef, isDragSource } = useSortable({
+    const { ref, isDragSource } = useSortable({
         id: props.path,
         index: props.index,
         disabled: props.locked,
@@ -277,7 +313,7 @@ function FileSelectorItem(props: FileSelectorItemProps) {
                         if (props.type === "llm" || event.defaultPrevented || isDragSource) return;
                         props.setExtend((prev) => (prev === props.path ? null : props.path));
                     }}
-                    sx={{ gap: 1, cursor: props.type === "video" && !props.locked ? "grab" : "pointer" }}
+                    sx={{ gap: 1, cursor: props.locked ? "pointer" : "grab" }}
                 >
                     <ListItemIcon>
                         <Tooltip
@@ -307,25 +343,15 @@ function FileSelectorItem(props: FileSelectorItemProps) {
                     >
                         <b>File {props.index + 1}</b>
                     </ListItemText>
-                    {props.type === "llm" && <ListItemText>{Language[props.lang]}</ListItemText>}
+                    {props.type === "llm" && (
+                        <Typography sx={{ flexShrink: 0, maxWidth: "50%", textAlign: "end" }}>
+                            {Language[props.lang]}
+                        </Typography>
+                    )}
                     {warning && (
                         <ListItemIcon>
                             <Tooltip title={warning}>
                                 <WarningAmberRoundedIcon color="warning" />
-                            </Tooltip>
-                        </ListItemIcon>
-                    )}
-                    {props.type !== "video" && !props.locked && (
-                        <ListItemIcon>
-                            <Tooltip title="Drag to reorder" placement="bottom">
-                                <IconButton
-                                    ref={handleRef}
-                                    onPointerDown={(e) => {
-                                        e.stopPropagation();
-                                    }}
-                                >
-                                    <BlurOnRoundedIcon />
-                                </IconButton>
                             </Tooltip>
                         </ListItemIcon>
                     )}

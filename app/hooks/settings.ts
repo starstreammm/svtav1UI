@@ -30,10 +30,7 @@ export function useTaskSettings(initial?: TranscodeSettings) {
         settings: draft ?? data,
         setSettings,
         isError,
-        reset: async () => {
-            const result = await refetch();
-            if (result.isSuccess) setSettings(result.data);
-        },
+        refetchDefaults: refetch,
     };
 }
 

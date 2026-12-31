@@ -23,7 +23,7 @@ import DeviceInfoDialog, { Abilities } from "~/components/device_info_dialog";
 import DeviceSettingsFiles from "~/components/device_settings_files";
 import IconMenu from "~/components/icon_menu";
 import { PathField } from "~/components/path_dialog";
-import WorkerAvailability from "~/components/worker_availability";
+import WorkerAvailability, { PauseTimeDialog } from "~/components/worker_availability";
 import More from "@mui/icons-material/MoreHorizRounded";
 import Delete from "@mui/icons-material/DeleteOutlineRounded";
 import Power from "@mui/icons-material/PowerSettingsNewRounded";
@@ -59,11 +59,12 @@ interface Invitation {
 
 function DeviceActions({ device, onSettings }: { device: FleetDevice; onSettings: () => void }) {
     const action = useFleetAction();
-    const [dialog, setDialog] = useState<"delete" | "power" | "info" | null>(null);
+    const [dialog, setDialog] = useState<"delete" | "power" | "info" | "llm" | null>(null);
     const close = () => setDialog(null);
     const base = "devices/" + device.id;
     const blocked = device.virtual && device.offline;
     const canStop = !device.virtual && device.online && device.background;
+    const canLoad = !device.virtual && Object.keys(device.inventory.plugins).length > 0;
     const powerPath = base + (device.virtual ? "/offline?offline=true" : "/stop");
     return (
         <Stack direction="row" sx={{ justifyContent: "flex-end", alignItems: "center", mt: "auto", pt: 1 }}>
@@ -96,7 +97,8 @@ function DeviceActions({ device, onSettings }: { device: FleetDevice; onSettings
                     Settings
                 </MenuItem>
             </IconMenu>
-            <PauseButton device={device} />
+            <PauseButton device={device} onPauseLLM={canLoad ? () => setDialog("llm") : undefined} />
+            {dialog === "llm" && <PauseTimeDialog device={device} llm onClose={close} />}
             <WorkerAvailability device={device} />
             <Tooltip title="Info">
                 <IconButton aria-label="Info" onClick={() => setDialog("info")}>
@@ -168,6 +170,9 @@ function Editor({ device, onClose }: { device: Device; onClose: () => void }) {
     const info = device.inventory;
     const name = config.alias || info.name;
     const plugins = presence?.llm ?? [];
+    const busy = config.llm_busy;
+    const zone = busy?.zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const invalidBusy = busy && (!busy.start || !busy.end || busy.start === busy.end);
     const change = (patch: Partial<Device["config"]>) => setConfig((prev) => ({ ...prev, ...patch }));
     const saveName = (value: string) => {
         setEditingName(false);
@@ -330,6 +335,49 @@ function Editor({ device, onClose }: { device: Device; onClose: () => void }) {
                             )}
                         </>
                     )}
+                    {(plugins.length > 0 || Object.keys(info.plugins).length > 0 || busy) && (
+                        <Stack spacing={1.5}>
+                            <Stack
+                                direction="row"
+                                sx={{ alignItems: "center", justifyContent: "space-between" }}
+                            >
+                                <Typography variant="subtitle1">LLM busy time</Typography>
+                                {busy && (
+                                    <Button size="small" onClick={() => change({ llm_busy: null })}>
+                                        Clear
+                                    </Button>
+                                )}
+                            </Stack>
+                            <Stack direction="row" spacing={2}>
+                                {(["start", "end"] as const).map((field) => (
+                                    <TextField
+                                        key={field}
+                                        fullWidth
+                                        type="time"
+                                        label={field === "start" ? "Start" : "End"}
+                                        slotProps={{ inputLabel: { shrink: true } }}
+                                        value={busy?.[field] ?? ""}
+                                        onChange={(event) => {
+                                            const next = {
+                                                ...(busy ?? { start: "", end: "", zone }),
+                                                [field]: event.target.value,
+                                            };
+                                            change({ llm_busy: next.start || next.end ? next : null });
+                                        }}
+                                    />
+                                ))}
+                            </Stack>
+                            <Typography variant="body2" color="text.secondary">
+                                Blocks new model loads every day ({zone}). An earlier end time means the next
+                                day. Loaded models keep translating until the queue is empty.
+                            </Typography>
+                            {invalidBusy && (
+                                <Typography variant="body2" color="error">
+                                    Choose two different times or clear both.
+                                </Typography>
+                            )}
+                        </Stack>
+                    )}
                     <Divider />
                     <Typography variant="h6">Prefix replacement</Typography>
                     <Typography color="text.secondary" variant="body2">
@@ -374,7 +422,7 @@ function Editor({ device, onClose }: { device: Device; onClose: () => void }) {
                     variant="contained"
                     color="primary"
                     loading={action.isPending}
-                    disabled={config.rules.some((r) => !r.find)}
+                    disabled={!!invalidBusy || config.rules.some((r) => !r.find)}
                     onClick={() =>
                         action.mutate(
                             { path: "devices/" + device.id, method: "put", json: config },
@@ -642,6 +690,14 @@ export default function Devices() {
                                     {device.inventory.cpu} · {gib(device.inventory.memory)}
                                 </Typography>
                                 <Abilities device={device} />
+                                {device.llm_load_blocked && (
+                                    <Typography variant="body2" color="warning.main">
+                                        {device.llm_paused_until
+                                            ? "LLM loads paused until " +
+                                              new Date(device.llm_paused_until * 1000).toLocaleString()
+                                            : "LLM busy time · No new model loads"}
+                                    </Typography>
+                                )}
                                 <Typography variant="body2" color="text.secondary">
                                     Last contact:{" "}
                                     {device.last_contact

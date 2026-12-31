@@ -18,11 +18,11 @@ export function getOutputPath(path: string, destinationLanguage: LanguageKey): s
     return `${stat}.${destinationLanguage}.srt`;
 }
 
-export async function submitTask(task: LLMTaskInfo, update?: number) {
+export async function submitTask(task: LLMTaskInfo, update?: number, retry_uid?: number) {
     try {
         await api.post("task/submit/llm", {
             json: task,
-            searchParams: update === undefined ? undefined : { update },
+            searchParams: { update, retry_uid },
         });
     }
     catch (error) {

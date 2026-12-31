@@ -21,16 +21,16 @@ The first size is the distributable executable. The second includes intermediate
 
 ## Process and job ownership
 
-[main.rs](../worker/src/main.rs) owns one process lock and a map of active leases. A current-thread Tokio runtime drives gRPC and asynchronous child I/O. Hashing, directory probes, plugin discovery and inference use the blocking pool. Each task publishes its latest report over a watch channel, so heartbeats send current values rather than a backlog of events.
+[main.rs](../worker/src/main.rs) owns one process lock and a map of active leases. A current-thread Tokio runtime drives gRPC and asynchronous child I/O. Hashing, directory probes and inventory discovery use the blocking pool. [Local inference](../worker/src/translation.rs) runs in a private child of the same executable, without opening the worker identity or connecting to the manager. Each task publishes its latest report over a watch channel, so heartbeats send current values rather than a backlog of events.
 
 | Symbol | Responsibility |
 | --- | --- |
 | `main()` | Parses default/run, pair, state, reset, help, version and background mode. For run/pair, takes the lock, loads or obtains credentials and selects foreground or background execution. |
 | `background(guard)` | Configures a detached `run` child with closed stdin and appended log output, releases the lock for the child, spawns and prints PID and log path. Pairing happens before detaching. |
-| `Report` | Serializable snapshot of lease, phase, active seconds, audio seconds, per-image timings for completed photo jobs, live FFmpeg metrics, progress, detail and state. |
-| `Monitor`, `Monitor::update(progress, detail)` | Producer-side report sender and shared cancellation flag. Update clamps progress to 0–100 and truncates detail to 4096 characters. |
-| `Running`, `Running::drop()` | Owns the watch receiver, task handle and cancellation flag. Dropping sets the flag for native work and aborts the async task. |
-| `stop_jobs` | Drains active leases on disconnect timeout, shutdown or re-pairing, awaiting cancellation and cleaning only the matching staged files. |
+| `Report` | Serializable snapshot of lease, phase, active seconds, audio seconds, per-image timings for completed photo jobs, live FFmpeg metrics, optional [LLM dialogue](07_fleet_protocol.md#payloads), progress, detail and state. |
+| `Monitor`, `Monitor::update(progress, detail)` | Producer-side report sender and suspension receiver. Update clamps progress to 0–100 and truncates detail to 4096 characters. |
+| `Running`, `Running::stop()` | Owns the report receiver, task handle and cancellation sender. Stop cancels inference or aborts media and waits before cleaning lease-specific staging files. |
+| `stop_jobs` | Drains active leases and unloads any cached inference process on disconnect timeout, shutdown or re-pairing. |
 | `launch(lease, job, batch)` | Starts with a running report, dispatches to `media::execute` or the local translation batch, then publishes done at 100% or failed with error text. Returns the owning `Running`. |
 | `InputCheck::start(request)`, `checksum` | Hash up to the first 3 MiB of each mapped input in order on the blocking pool. Reuse a 1 MiB buffer and stop if the receiver closes. Return the lease and SHA-256 list or a path-specific error. |
 | `Reply` | Decodes flattened contact timing, optional job, local model retention, lease cancellations, suspension, shutdown, input checks, tool checks, directory listings and inventory refresh requests. |

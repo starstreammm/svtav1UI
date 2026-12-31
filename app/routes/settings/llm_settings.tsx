@@ -1,10 +1,10 @@
-import { Box, Stack, Typography, TextField } from "@mui/material";
+import { Box, Stack, TextField } from "@mui/material";
 import { useState } from "react";
-import AdjustRoundedIcon from "@mui/icons-material/AdjustRounded";
 
 import { useHealthQuery } from "~/hooks/health";
 import WorkerSelector from "~/components/worker_selector";
 import {
+    FunctionStatus,
     SettingItemFrame,
     SettingSection,
     SettingsStatus,
@@ -62,19 +62,15 @@ export default function LLMSettingsPage() {
     const worker =
         workers.find((item) => item.id === config.default_worker_id) ??
         workers.find((item) => item.id === health?.llm_default);
-    const error = health?.functions.translator;
     const online = workers.some((item) => item.online);
-    const status = error ?? (online ? "Ready" : "All LLM workers offline");
     return (
         <Stack sx={{ gap: islandGap }}>
             <SettingTitleFrame title="Translation" reset={() => update({ ...config, ...defaultLLMConfig })}>
                 {health && (
-                    <Box role="status" sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                        <AdjustRoundedIcon
-                            sx={{ color: error ? "error.main" : online ? "success.main" : "text.secondary" }}
-                        />
-                        <Typography variant="body1">{status}</Typography>
-                    </Box>
+                    <FunctionStatus
+                        error={health.functions.translator}
+                        offline={online ? undefined : "All LLM workers offline"}
+                    />
                 )}
             </SettingTitleFrame>
             <SettingSection>

@@ -353,12 +353,20 @@ function OutputItem({
                             ],
                         ]}
                     />
-                    <Typography variant="body2" title="High dynamic range">
-                        HDR:{" "}
-                        {["yuv420", "yuv420p"].includes(file.args.pix_fmt)
-                            ? "False"
-                            : "True"}
-                    </Typography>
+                    <div title="High dynamic range">
+                        <TaskInfoItemBase
+                            content={[
+                                [
+                                    "HDR",
+                                    ["yuv420", "yuv420p"].includes(
+                                        file.args.pix_fmt,
+                                    )
+                                        ? "False"
+                                        : "True",
+                                ],
+                            ]}
+                        />
+                    </div>
                 </>
             )}
             <TaskInfoItemBase

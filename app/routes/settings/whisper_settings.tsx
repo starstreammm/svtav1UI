@@ -1,8 +1,8 @@
-import { Box, Stack, Tooltip, Typography } from "@mui/material";
-import AdjustRoundedIcon from "@mui/icons-material/AdjustRounded";
+import { Stack } from "@mui/material";
 
 import { useFunctionHealth } from "~/hooks/health";
 import {
+    FunctionStatus,
     SettingSwitch,
     SettingSection,
     SettingsStatus,
@@ -23,12 +23,7 @@ export default function WhisperSettingPage() {
     return (
         <Stack sx={{ gap: islandGap }}>
             <SettingTitleFrame title="Whisper" reset={() => update({ ...config, ...defaultWhisperConfig })}>
-                <Tooltip title={whisper ?? "Whisper is ready"} placement="top">
-                    <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                        <AdjustRoundedIcon sx={{ color: whisper === null ? "success.main" : "error.main" }} />
-                        <Typography variant="body1">{whisper ?? "Ready"}</Typography>
-                    </Box>
-                </Tooltip>
+                <FunctionStatus error={whisper} tooltip={whisper ?? "Whisper is ready"} />
             </SettingTitleFrame>
             <SettingSection>
                 <SettingSlider

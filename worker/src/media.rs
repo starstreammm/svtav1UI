@@ -5,7 +5,6 @@ use std::{collections::HashMap, path::Path, process::Stdio};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::Command,
-    sync::{mpsc, oneshot},
 };
 
 fn text<'a>(data: &'a Value, key: &str) -> Result<&'a str> {
@@ -306,32 +305,8 @@ async fn transcribe(job: &Value, monitor: &Monitor, audio: &Path, target: &str) 
     run(&mut cmd, monitor, 0.).await
 }
 
-// A cancelled spawn_blocking task can outlive its async owner. Keep the exclusive
-// permit inside the closure until the model has been unloaded, even on reconnect.
-static EXECUTION: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
-
-type Translation = (Value, Monitor, oneshot::Sender<Result<()>>);
-pub type Batch = mpsc::Sender<Translation>;
-
-pub fn start_batch() -> Batch {
-    let (sender, mut tasks) = mpsc::channel::<Translation>(1);
-    // Keep the opaque native handle on a single blocking thread. Closing the
-    // channel drops the model before releasing the worker back to media.
-    tokio::task::spawn_blocking(move || {
-        let _exclusive = EXECUTION.blocking_write();
-        let mut model = None;
-        while let Some((job, monitor, reply)) = tasks.blocking_recv() {
-            let result = svt_inference::translate(
-                &mut model,
-                &job,
-                &monitor.cancelled,
-                |percent, detail| monitor.update(percent, detail),
-            );
-            let _ = reply.send(result);
-        }
-    });
-    sender
-}
+// A local model holds the exclusive permit until its inference process exits.
+pub(crate) static EXECUTION: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
 pub async fn execute(job: Value, monitor: &Monitor) -> Result<()> {
     let targets = job["targets"].as_array().context("Missing output paths")?;

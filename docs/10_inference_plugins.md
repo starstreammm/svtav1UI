@@ -14,6 +14,8 @@ The [release archives](13_deployment.md#native-release-archives) are separate fr
 
 ## Host reference
 
+The [worker](../worker/src/translation.rs) runs the host in a child process for each local translation batch. When the batch ends, the worker closes the input pipe so the child drops its model and exits, releasing backend memory caches too. It forces exit if unloading takes more than 500 ms. Cancelling active inference terminates the child immediately rather than waiting for a token callback. The main worker stays online for more work unless stopped.
+
 | Symbol | Responsibility |
 | --- | --- |
 | `plugin_files()` | Checks the platform filenames beside the running worker executable. Yields available backend IDs and absolute paths in order (llama, then MLX) without loading libraries. |
@@ -22,10 +24,12 @@ The [release archives](13_deployment.md#native-release-archives) are separate fr
 | `Handle`, `Emit` | Raw opaque pointer and C-compatible streaming callback type used at the FFI boundary. |
 | `Model`, `Model::drop()` | Owns one handle and a reference to the cached plugin. Drop unloads the handle, not the library. |
 | `Model::check(status)` | Converts nonzero status to an error by copying the plugin's error text. |
-| `Model::generate(messages, cancelled)` | Encodes chat messages as a JSON C string and calls the blocking generator. Its nested `Stream` holds model, cancellation flag and accumulated bytes. The `emit` callback appends bytes or requests cancellation and returns zero. UTF-8 is decoded after generation. |
-| `translate(cached, job, cancelled, progress)` | Reads one SRT, reuses the batch’s handle only for the same plugin and model path, configures generation for this job and creates a new staged SRT. A different model is unloaded before its replacement loads. Failed generation drops the handle. Ending the batch releases it before media runs. |
+| `Model::generate(messages, cancelled, preview)` | Encodes chat messages as a JSON C string and calls the blocking generator. The `emit` callback accumulates bytes and periodically previews complete UTF-8 text. Cancellation returns zero. The final answer is decoded in full. |
+| `translate(cached, job, cancelled, before_load, progress, dialogue)` | Reports the current user message and answer for each batch or retry. Reads one SRT, reuses the batch’s handle only for the same plugin and model path, configures generation for this job and creates a new staged SRT. A different model is unloaded before its replacement loads. Only a cache miss calls `before_load` for [manager permission](07_fleet_protocol.md#local-model-loads). Failed generation drops the handle. Ending the batch releases it before media runs. |
 
-The SRT reader normalizes CRLF, strips a leading BOM, splits cues into ID, timing and body, and joins multiline bodies with spaces. Each batch contains whole cues budgeted by `max_input` characters. The host appends a user translation instruction to the configured messages. It removes the optional leading `Singal: yyytttqqq.` line requested by the default prompt, requires exactly one nonblank output line per cue, preserves IDs and timings, and checks cancellation between batches and before writing. The plugin receives messages, not the subtitle file or provider key.
+The SRT reader normalizes CRLF, strips a leading BOM, splits cues into ID, timing and body, and joins multiline bodies with spaces. The host prefixes each body with its one-based position in the file and batches whole `[index] text` lines by `max_input` characters. The plugin receives the configured messages and a translation instruction with those lines, not the subtitle file or provider key.
+
+As with [provider translation](06_manager_queue.md#manager-only-provider-client), the host matches the first nonblank result per requested index, not by response order. It retries each missing cue alone with its original index up to `translator.retry` more times, then omits it. Retained cues keep their original SRT order, IDs and timestamps. The host checks cancellation before each request and before writing. If no cues translate, it fails without writing an empty file.
 
 ## C ABI v1
 
@@ -45,6 +49,8 @@ The SRT reader normalizes CRLF, strips a leading BOM, splits cues into ID, timin
 | `svt_unload(model)` | `unload` | Releases the handle and model resources exactly once. |
 
 ## Backend internals
+
+Both plugins set `enable_thinking` to `false` for every translation batch and cue retry. MLX passes it through the chat session's template context. The llama.cpp C template API cannot pass variables, so the plugin renders GGUF templates that reference this flag with MiniJinja and keeps the built-in formatter for other templates. Models without a thinking switch may still reason.
 
 **llama.cpp:** `State` holds the optional model/backend, generation parameters and last C error string. `Handle` protects state with a mutex and exposes a separate atomic cancellation flag. `Handle::call(f)` serializes operations and translates errors or caught panics into status −1 and stored text. `Emit` is the backend's callback alias.
 

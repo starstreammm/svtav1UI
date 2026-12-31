@@ -11,6 +11,8 @@ import {
     MenuItem,
     Paper,
     Stack,
+    Tab,
+    Tabs,
     Tooltip,
 } from "@mui/material";
 import { useForkRef } from "@mui/material/utils";
@@ -33,7 +35,8 @@ import { NoContent } from "./no_content";
 import { Language } from "~/models/const";
 import { duration, eta } from "~/models/duration";
 import type { ApiRunning } from "~/models/running";
-import type { ApiWaiting, LLMWaiting } from "~/models/waiting";
+import { stages, type ApiWaiting, type TaskGroup } from "~/models/waiting";
+import TaskDetails from "./task_details";
 import type { ApiCompleted } from "~/models/completed";
 import type { ApiFailed } from "~/models/failed";
 import { SettingTitleFrame } from "~/components/settings/frame";
@@ -41,17 +44,23 @@ import { islandGap } from "~/theme";
 import "./task_list.css";
 import "./task_dialog.css";
 
-type Task = ApiWaiting | LLMWaiting | ApiCompleted | ApiFailed;
+type Task = ApiWaiting | ApiCompleted | ApiFailed;
 const kinds = ["video", "photo", "whisper", "llm"] as const;
 type Kind = (typeof kinds)[number];
 const labels = { video: "Video", photo: "Photo", whisper: "Subtitle", llm: "Translate" };
 
-function taskTypes(task: Task | ApiRunning) {
-    return kinds.filter(
-        (kind) =>
-            task.type.includes(kind) ||
-            ("subtitles" in task && (kind === "whisper" || kind === "llm") && task.subtitles[kind]),
+function taskTypes(task: TaskGroup<Task | ApiRunning>) {
+    const parts = stages(task);
+    return kinds.filter((kind) =>
+        parts.some((part) => ("kind" in part ? part.kind === kind : part.type.includes(kind))),
     );
+}
+
+export function stageLabel(task: Task | ApiRunning) {
+    if ("kind" in task) return labels[task.kind];
+    return task.type === "photo" || task.type === "video" || task.type === "llm"
+        ? labels[task.type]
+        : labels.whisper;
 }
 
 function TaskFilter({ selected, onChange }: { selected: Kind[]; onChange: (kinds: Kind[]) => void }) {
@@ -97,6 +106,7 @@ function TaskFilter({ selected, onChange }: { selected: Kind[]; onChange: (kinds
 
 export function TaskList<T extends Task>({
     title,
+    summary,
     tasks,
     filterable = true,
     error,
@@ -105,11 +115,12 @@ export function TaskList<T extends Task>({
     scrollRef,
 }: {
     title: string;
-    tasks: T[] | undefined;
+    summary?: ReactNode;
+    tasks: TaskGroup<T>[] | undefined;
     filterable?: boolean;
     error: boolean;
-    controls: ReactNode;
-    children: (visible: T[]) => ReactNode;
+    controls?: ReactNode;
+    children: (visible: TaskGroup<T>[]) => ReactNode;
     scrollRef?: Ref<HTMLDivElement>;
 }) {
     const [selected, setSelected] = useState<Kind[]>([]);
@@ -120,11 +131,13 @@ export function TaskList<T extends Task>({
     const count = selected.length ? `${visible?.length} / ${tasks?.length}` : tasks?.length;
     return (
         <Stack sx={{ height: "100%", gap: islandGap }}>
-            <SettingTitleFrame title={!tasks ? title : `${title} · ${count}`}>
-                <Stack direction="row" sx={{ alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-                    {filterable && <TaskFilter selected={selected} onChange={setSelected} />}
-                    {controls}
-                </Stack>
+            <SettingTitleFrame title={!tasks ? title : `${title} · ${count}`} summary={summary}>
+                {(filterable || controls) && (
+                    <Stack direction="row" sx={{ alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+                        {filterable && <TaskFilter selected={selected} onChange={setSelected} />}
+                        {controls}
+                    </Stack>
+                )}
             </SettingTitleFrame>
             <Paper
                 ref={listRef}
@@ -188,24 +201,40 @@ function queueNumber(position: number) {
 
 export function TaskRow({
     task,
+    translationQueue = false,
     position,
-    onOpen,
     onDelete,
     actions,
     ref,
 }: {
-    task: Task;
+    task: TaskGroup<Task>;
+    translationQueue?: boolean;
     position?: number;
-    onOpen: () => void;
     onDelete: () => void;
     actions?: ReactNode;
     ref?: Ref<HTMLDivElement>;
 }) {
+    const [details, setDetails] = useState(false);
     const waiting = "estimated_finish" in task;
     const completed = "finished_time" in task;
     const photos = task.type === "photo";
-    const translating = waiting && task.type === "llm";
-    const { inputs, outputs } = task.display;
+    const translating = translationQueue && waiting && task.type === "llm";
+    const parts = stages<Task>(task);
+    const inputs = task.display.inputs;
+    const outputs = parts.flatMap((part) => part.display.outputs);
+    const times = parts.map((part) =>
+        "estimated_finish" in part
+            ? part.estimated_finish
+            : "finished_time" in part
+              ? part.finished_time
+              : part.time,
+    );
+    const timestamp = times.includes(null) ? null : (times.sort().at(-1) ?? null);
+    const deleteLabel = completed
+        ? "Delete from history"
+        : parts.some((part) => "pending" in part && part.pending)
+          ? "Delete waiting video only"
+          : "Delete task";
     return (
         <div
             className={
@@ -224,12 +253,12 @@ export function TaskRow({
                 tabIndex={0}
                 aria-haspopup="dialog"
                 onClick={(event) => {
-                    if (!event.defaultPrevented) onOpen();
+                    if (!event.defaultPrevented) setDetails(true);
                 }}
                 onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
                         event.preventDefault();
-                        onOpen();
+                        setDetails(true);
                     }
                 }}
             >
@@ -237,10 +266,7 @@ export function TaskRow({
                     {waiting ? (
                         <strong>{position !== undefined && queueNumber(position)}</strong>
                     ) : (
-                        <TaskTime
-                            label={completed ? "Finished" : "Failed"}
-                            value={completed ? task.finished_time : task.time}
-                        />
+                        <TaskTime label={completed ? "Finished" : "Failed"} value={timestamp} />
                     )}
                 </div>
                 {!translating && (
@@ -270,7 +296,9 @@ export function TaskRow({
                 </div>
                 {translating && <strong className="task-language">{Language[task.args.original]}</strong>}
                 <div className="task-transfer">
-                    {completed && <span title="Time consumed">{task.total_consumed}</span>}
+                    {completed && parts.length === 1 && (
+                        <span title="Time consumed">{task.total_consumed}</span>
+                    )}
                     <TaskArrow state={waiting ? "waiting" : completed ? "completed" : "failed"} />
                 </div>
                 <div className="task-output">
@@ -292,23 +320,62 @@ export function TaskRow({
                 </div>
                 {waiting && (
                     <div className="task-finish">
-                        <TaskTime value={task.estimated_finish} label="Earliest estimated finish" />
+                        {task.pending ? (
+                            "Awaiting subtitles"
+                        ) : (
+                            <TaskTime value={timestamp} label="Estimated finish" />
+                        )}
                     </div>
                 )}
             </div>
             <div className="task-actions" onPointerDown={(event) => event.stopPropagation()}>
                 {actions}
-                <Tooltip title={completed ? "Delete from history" : "Delete task"}>
-                    <IconButton
-                        aria-label={completed ? "Delete from history" : "Delete task"}
-                        color="error"
-                        onClick={onDelete}
-                    >
-                        <Delete />
-                    </IconButton>
-                </Tooltip>
+                {!(waiting && task.pending) && (
+                    <Tooltip title={deleteLabel}>
+                        <IconButton aria-label={deleteLabel} color="error" onClick={onDelete}>
+                            <Delete />
+                        </IconButton>
+                    </Tooltip>
+                )}
             </div>
+            {details && <GroupDialog task={task} position={position} onClose={() => setDetails(false)} />}
         </div>
+    );
+}
+
+function GroupDialog({
+    task,
+    position,
+    onClose,
+}: {
+    task: TaskGroup<Task>;
+    position?: number;
+    onClose: () => void;
+}) {
+    const [selected, setSelected] = useState(task.uid);
+    const parts = stages<Task>(task);
+    const current = parts.find((part) => part.uid === selected) ?? task;
+    return (
+        <TaskDialog
+            task={current}
+            position={position}
+            onClose={onClose}
+            tabs={
+                parts.length > 1 && (
+                    <Tabs
+                        value={current.uid}
+                        onChange={(_, value) => setSelected(value)}
+                        aria-label="Task stages"
+                    >
+                        {parts.map((part) => (
+                            <Tab key={part.uid} value={part.uid} label={stageLabel(part)} />
+                        ))}
+                    </Tabs>
+                )
+            }
+        >
+            <TaskDetails task={current} />
+        </TaskDialog>
     );
 }
 
@@ -317,11 +384,13 @@ export function TaskDialog({
     position,
     onClose,
     children,
+    tabs,
 }: {
     task: Task | ApiRunning;
     position?: number;
     onClose: () => void;
     children: ReactNode;
+    tabs?: ReactNode;
 }) {
     const waiting = "estimated_finish" in task;
     const completed = "finished_time" in task;
@@ -383,11 +452,10 @@ export function TaskDialog({
         >
             <Box sx={{ display: "flex", alignItems: "center", px: { xs: 2, sm: 3 }, py: 2, gap: 1 }}>
                 <DialogTitle sx={{ p: 0, flex: 1, fontWeight: 700, lineHeight: 1.3 }}>
-                    {taskTypes(task)
-                        .map((kind) => labels[kind])
-                        .join(" + ")}
+                    {stageLabel(task)}
                     <span className="task-identity">
-                        Task #{task.uid}
+                        Task #{task.group_uid}
+                        {task.uid !== task.group_uid && ` · Stage #${task.uid}`}
                         {position !== undefined && ` · Queue ${queueNumber(position)}`}
                     </span>
                 </DialogTitle>
@@ -404,6 +472,10 @@ export function TaskDialog({
             </Box>
             <DialogContent sx={{ px: { xs: 1.5, sm: 2.5 }, pt: 0, pb: 2.5 }}>
                 <Stack sx={{ gap: { xs: 1.5, sm: 2 } }}>
+                    {tabs}
+                    {waiting && task.pending && (
+                        <Alert severity="info">Waiting for Whisper to publish the subtitles.</Alert>
+                    )}
                     <Paper className="island task-overview">
                         <TaskFields items={facts} />
                     </Paper>

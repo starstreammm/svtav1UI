@@ -1,11 +1,20 @@
-import { IconButton, LinearProgress, MenuItem, Stack, Tooltip, Typography } from "@mui/material";
+import {
+    IconButton,
+    LinearProgress,
+    MenuItem,
+    Stack,
+    Tooltip,
+    Typography,
+    useMediaQuery,
+} from "@mui/material";
 import Pause from "@mui/icons-material/PauseRounded";
 import Play from "@mui/icons-material/PlayArrowRounded";
 import IconMenu from "~/components/icon_menu";
 import { type Device, type FleetDevice, gib, useFleetAction } from "~/hooks/fleet";
 
-export function PauseButton({ device }: { device: FleetDevice }) {
+export function PauseButton({ device, onPauseLLM }: { device: FleetDevice; onPauseLLM?: () => void }) {
     const action = useFleetAction();
+    const hover = useMediaQuery("(hover: hover) and (pointer: fine)");
     const change = (mode: "instant" | "drain") => {
         action.mutate({
             path: `devices/${device.id}/pause?paused=${!device.paused}&mode=${mode}`,
@@ -34,14 +43,19 @@ export function PauseButton({ device }: { device: FleetDevice }) {
             label="Pause"
             icon={<Pause />}
             disabled={action.isPending}
-            onDefault={() => {
-                if (!drainOnly) change("instant");
-            }}
+            onDefault={
+                hover
+                    ? () => {
+                          if (!drainOnly) change("instant");
+                      }
+                    : undefined
+            }
         >
             <MenuItem disabled={drainOnly} onClick={() => change("instant")}>
                 Pause now
             </MenuItem>
             <MenuItem onClick={() => change("drain")}>Pause after current work</MenuItem>
+            {onPauseLLM && <MenuItem onClick={onPauseLLM}>Pause LLM until…</MenuItem>}
         </IconMenu>
     );
 }

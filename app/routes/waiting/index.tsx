@@ -1,36 +1,57 @@
-import { FormControlLabel, IconButton, Switch, Tooltip } from "@mui/material";
-import Edit from "@mui/icons-material/EditRounded";
+import { IconButton, Tooltip, Typography } from "@mui/material";
 import MoveTop from "@mui/icons-material/VerticalAlignTopRounded";
 import { useState, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DragDropProvider } from "@dnd-kit/react";
 import { isSortable, useSortable } from "@dnd-kit/react/sortable";
 
-import type { ApiWaiting, LLMWaiting } from "~/models/waiting";
+import { stages, type ApiWaiting, type TaskGroup } from "~/models/waiting";
 import useLocalStorage from "~/hooks/storage";
-import { TaskDialog, TaskList, TaskRow } from "~/components/task_list";
-import TaskDetails from "~/components/task_details";
-import ImageInsert from "~/insert/image";
-import VideoInsert from "~/insert/video";
-import LLMInsert from "~/insert/llm";
+import { TaskList, TaskRow } from "~/components/task_list";
+import StageAction from "~/components/stage_action";
+import TaskEditor from "~/insert/task_editor";
 import { deleteWaitingItem, fetchWaitingList, resortWaitingItem } from "./function";
 
-type WaitingTask = ApiWaiting | LLMWaiting;
+type WaitingGroup = TaskGroup<ApiWaiting>;
+
+function QueueFinish({ tasks }: { tasks: WaitingGroup[] }) {
+    let latest = 0;
+    let incomplete = false;
+    for (const task of tasks) {
+        for (const part of stages<ApiWaiting>(task)) {
+            if (part.estimated_finish) latest = Math.max(latest, Date.parse(part.estimated_finish));
+            else incomplete = true;
+            if (part.type === "whisper_llm") incomplete = true;
+        }
+    }
+    return (
+        <Typography
+            variant="body2"
+            color="text.secondary"
+            sx={{ ml: "auto", textAlign: "right", minWidth: 0 }}
+        >
+            Estimated finish:{" "}
+            {latest
+                ? new Date(latest).toLocaleString(undefined, { dateStyle: "short", timeStyle: "medium" })
+                : "—"}
+            {latest > 0 && incomplete && " (partial)"}
+        </Typography>
+    );
+}
 
 export default function Waiting() {
     return <WaitingQueue translations={false} />;
 }
 
 export function WaitingQueue({ translations }: { translations: boolean }) {
-    const [scrollTop, setScrollTop] = useLocalStorage("scrollTop", true);
+    const [scrollTop] = useLocalStorage("scrollTop", true);
     const list = useRef<HTMLDivElement>(null);
     const client = useQueryClient();
     const [dragging, setDragging] = useState(false);
-    const [editing, setEditing] = useState<WaitingTask | null>(null);
-    const [details, setDetails] = useState<{ task: WaitingTask; position: number } | null>(null);
+    const [editing, setEditing] = useState<ApiWaiting | null>(null);
     const path = translations ? "task/waiting/llm" : "task/waiting";
     const queryKey = [path];
-    const { data, isError, refetch } = useQuery<WaitingTask[]>({
+    const { data, isError, refetch } = useQuery({
         queryKey,
         queryFn: () => fetchWaitingList(path),
         enabled: !editing && !dragging,
@@ -39,12 +60,14 @@ export function WaitingQueue({ translations }: { translations: boolean }) {
     });
     const tasks = data ?? [];
     const remove = useMutation({ mutationFn: deleteWaitingItem, onSettled: () => refetch() });
+    const id = translations ? "uid" : "group_uid";
     const reorder = useMutation({
-        mutationFn: ({ order, index }: { order: WaitingTask[]; index: number }) =>
+        mutationFn: ({ order, index }: { order: WaitingGroup[]; index: number }) =>
             resortWaitingItem({
-                uid: order[index].uid,
-                last: order[index - 1]?.uid,
-                next: order[index + 1]?.uid,
+                grouped: !translations,
+                uid: order[index][id],
+                last: order[index - 1]?.[id],
+                next: order[index + 1]?.pending ? undefined : order[index + 1]?.[id],
             }),
         onSuccess: (_, { order, index }) => {
             client.setQueryData(queryKey, order);
@@ -56,9 +79,9 @@ export function WaitingQueue({ translations }: { translations: boolean }) {
         onSettled: () => refetch(),
     });
 
-    function move(task: WaitingTask, index: number) {
+    function move(task: WaitingGroup, index: number) {
         const from = tasks.indexOf(task);
-        if (from < 0 || index < 0 || from === index || reorder.isPending) return;
+        if (from < 0 || index < 0 || from === index || reorder.isPending || tasks[index].pending) return;
         const order = [...tasks];
         order.splice(from, 1);
         order.splice(index, 0, task);
@@ -75,31 +98,14 @@ export function WaitingQueue({ translations }: { translations: boolean }) {
 
     return (
         <>
-            {editing &&
-                (editing.type === "llm" ? (
-                    <LLMInsert edit_task={editing} {...editor} />
-                ) : editing.type === "photo" ? (
-                    <ImageInsert edit_task={editing} {...editor} />
-                ) : (
-                    <VideoInsert edit_task={editing} {...editor} />
-                ))}
-            {details && (
-                <TaskDialog task={details.task} position={details.position} onClose={() => setDetails(null)}>
-                    <TaskDetails task={details.task} />
-                </TaskDialog>
-            )}
-            <TaskList
+            {editing && <TaskEditor task={editing} {...editor} />}
+            <TaskList<ApiWaiting>
                 title={translations ? "Translations" : "Waiting"}
                 tasks={data}
                 filterable={!translations}
                 error={isError}
                 scrollRef={list}
-                controls={
-                    <FormControlLabel
-                        label="Scroll to top"
-                        control={<Switch checked={scrollTop} onChange={(_, value) => setScrollTop(value)} />}
-                    />
-                }
+                summary={<QueueFinish tasks={tasks} />}
             >
                 {(visible) => (
                     <DragDropProvider
@@ -114,13 +120,13 @@ export function WaitingQueue({ translations }: { translations: boolean }) {
                     >
                         {visible.map((task, index) => (
                             <SortableWaitingItem
-                                key={task.uid}
+                                key={task[id]}
                                 task={task}
+                                translations={translations}
                                 index={index}
-                                onOpen={() => setDetails({ task, position: index + 1 })}
-                                onEdit={() => setEditing(task)}
+                                onEdit={setEditing}
                                 onMoveTop={() => move(task, 0)}
-                                onDelete={() => remove.mutate(task.uid)}
+                                onDelete={() => remove.mutate(task)}
                                 first={task === tasks[0]}
                                 pending={reorder.isPending}
                             />
@@ -134,50 +140,53 @@ export function WaitingQueue({ translations }: { translations: boolean }) {
 
 function SortableWaitingItem({
     task,
+    translations,
     index,
-    onOpen,
     onEdit,
     onMoveTop,
     onDelete,
     first,
     pending,
 }: {
-    task: WaitingTask;
+    task: WaitingGroup;
+    translations: boolean;
     index: number;
-    onOpen: () => void;
-    onEdit: () => void;
+    onEdit: (task: ApiWaiting) => void;
     onMoveTop: () => void;
     onDelete: () => void;
     first: boolean;
     pending: boolean;
 }) {
-    const { ref } = useSortable({ id: task.uid, index, disabled: pending });
+    const { ref } = useSortable({
+        id: translations ? task.uid : task.group_uid,
+        index,
+        disabled: pending || !!task.pending,
+    });
+    const editable = stages<ApiWaiting>(task).filter((part) => !part.pending);
     return (
         <TaskRow
             ref={ref}
             position={index + 1}
             task={task}
-            onOpen={onOpen}
+            translationQueue={translations}
             onDelete={onDelete}
             actions={
-                <>
-                    <Tooltip title="Move to top">
-                        <span>
-                            <IconButton
-                                aria-label="Move to top"
-                                disabled={first || pending}
-                                onClick={onMoveTop}
-                            >
-                                <MoveTop />
-                            </IconButton>
-                        </span>
-                    </Tooltip>
-                    <Tooltip title="Edit task">
-                        <IconButton aria-label="Edit task" onClick={onEdit}>
-                            <Edit />
-                        </IconButton>
-                    </Tooltip>
-                </>
+                !task.pending && (
+                    <>
+                        <Tooltip title="Move to top">
+                            <span>
+                                <IconButton
+                                    aria-label="Move to top"
+                                    disabled={first || pending}
+                                    onClick={onMoveTop}
+                                >
+                                    <MoveTop />
+                                </IconButton>
+                            </span>
+                        </Tooltip>
+                        <StageAction action="Edit" parts={editable} onSelect={onEdit} />
+                    </>
+                )
             }
         />
     );

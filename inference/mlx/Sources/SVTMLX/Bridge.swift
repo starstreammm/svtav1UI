@@ -111,7 +111,9 @@ public func generate(
             guard let role = Chat.Message.Role(rawValue: message.role) else { throw BridgeError.invalidRole }
             return Chat.Message(role: role, content: message.content)
         }
-        let session = ChatSession(container, generateParameters: handle.parameters)
+        let session = ChatSession(
+            container, generateParameters: handle.parameters,
+            additionalContext: ["enable_thinking": false])
         for try await chunk in session.streamResponse(to: messages) {
             try Task.checkCancellation()
             let keepGoing = Array(chunk.utf8).withUnsafeBufferPointer {

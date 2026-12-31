@@ -4,17 +4,21 @@ import sqlite3
 
 from .const import DATA_PATH
 
+SCHEMA_VERSION = 8
+
 # The waiting view relies on identical column order in both queues.
 WAITING_FIELDS = """
+        uid INTEGER PRIMARY KEY, type TEXT NOT NULL,
         payload TEXT NOT NULL, sort REAL NOT NULL, priority INTEGER NOT NULL,
         retry INTEGER DEFAULT 0, errors TEXT DEFAULT '[]', eta REAL, estimates TEXT, parent_uid INTEGER
 """
 
 SCHEMA = f"""
     BEGIN;
+    PRAGMA user_version = {SCHEMA_VERSION};
     CREATE TABLE devices(
         id TEXT PRIMARY KEY, config TEXT NOT NULL, paused INTEGER DEFAULT 1,
-        deadline REAL, inventory TEXT, seen REAL DEFAULT 0,
+        deadline REAL, llm_paused_until INTEGER, inventory TEXT, seen REAL DEFAULT 0,
         cpu REAL DEFAULT 0, memory INTEGER DEFAULT 0
     );
     CREATE TABLE virtual_devices(
@@ -30,15 +34,10 @@ SCHEMA = f"""
     CREATE TABLE settings(name TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE sequence(value INTEGER NOT NULL);
     INSERT INTO sequence VALUES(0);
-    CREATE TABLE waiting_media(
-        uid INTEGER PRIMARY KEY, type TEXT NOT NULL CHECK(type IN
-            ('video','photo','whisper','whisper_llm','whisper_video','whisper_video_llm')),
-        {WAITING_FIELDS}
+    CREATE TABLE waiting_media({WAITING_FIELDS},
+        CHECK(type IN ('video','photo','whisper','whisper_llm'))
     );
-    CREATE TABLE waiting_llm(
-        uid INTEGER PRIMARY KEY, type TEXT NOT NULL CHECK(type='llm'),
-        {WAITING_FIELDS}
-    );
+    CREATE TABLE waiting_llm({WAITING_FIELDS}, CHECK(type='llm'));
     CREATE VIEW waiting AS
         SELECT * FROM waiting_media UNION ALL SELECT * FROM waiting_llm;
     CREATE TABLE jobs(
@@ -63,32 +62,35 @@ SCHEMA = f"""
 
 
 def database(*, debug=False):
-    path = DATA_PATH / "queue-v7.sqlite3"
-    legacy = DATA_PATH / "queue-v6.sqlite3"
-    if debug:
-        for existing in (path, legacy):
-            try:
-                existing.lstat()
-            except FileNotFoundError:
-                continue
+    path = DATA_PATH / f"queue-v{SCHEMA_VERSION}.sqlite3"
+    try:
+        databases = [p for p in DATA_PATH.iterdir() if p.match("queue-v*.sqlite3")]
+    except FileNotFoundError:
+        databases = []
+    for existing in databases:
+        if debug:
             raise FileExistsError(f"Cannot start --test with an existing database: {existing}")
-        db = sqlite3.connect(":memory:")
-    else:
+        if existing != path:
+            raise FileExistsError(
+                f"Cannot import {existing}. Back up the old manager volume and start with a new volume."
+            )
+    if not debug:
         DATA_PATH.mkdir(mode=0o700, exist_ok=True)
-        db = sqlite3.connect(path)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys=ON")
-    with db:
+    db = sqlite3.connect(":memory:" if debug else path)
+    try:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
         if not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
-            if not debug and legacy.exists():
-                raise FileExistsError(
-                    f"Cannot import {legacy}. Back up the old manager volume and start "
-                    "with a new volume, or restore a populated v7 database."
-                )
             db.executescript(SCHEMA)
+        elif db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+            raise ValueError(f"Incompatible schema in {path}. Start with a new manager volume.")
         else:
             # Only a new heartbeat can establish that a worker is still online.
-            db.execute("UPDATE devices SET seen=0 WHERE seen!=0")
+            with db:
+                db.execute("UPDATE devices SET seen=0 WHERE seen!=0")
+    except Exception:
+        db.close()
+        raise
     return db
 
 

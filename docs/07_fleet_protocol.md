@@ -25,10 +25,12 @@ Workers default to the ports below. For remapped ports, use `svt-worker pair TOK
 | `Enrollment` | `code` (secret portion only) and `inventory: Inventory`. |
 | `Inventory` | Strings `name, cpu, gpu, os, memory_info` (last defaults to empty), integer `cores`, positive total `memory` bytes, string maps `tools` and `plugins`, booleans `ffmpeg, whisper, whisper_gpu, whisper_npu`, numeric `benchmark_seconds` (zero if unavailable). Here `cpu` is the CPU model. |
 | `ToolPresence` | Booleans `ffmpeg`, `whisper` and list of plugin names `llm`. File presence only. |
-| `Report` | String `lease`, `phase` (video/photo/audio/whisper/llm), phase-active `seconds`, prior `audio_seconds` for recognition, `photo_seconds` for completed photo jobs, numeric phase `progress` (0–100), `detail` (up to 4096 characters), optional `metrics` (below), `state` (`running`, `done` or `failed`). |
+| `Report` | String `lease`, `phase` (video/photo/audio/whisper/llm), phase-active `seconds`, prior `audio_seconds` for recognition, `photo_seconds` for completed photo jobs, numeric phase `progress` (0–100), `detail` (up to 4096 characters), optional `metrics` and `dialogue` (below), `state` (`running`, `done` or `failed`). |
 | `Heartbeat` | Optional `background` (`-d`) and `offline` (shutdown) flags, optional `check`, `ls` and `mapping` responses, optional nullable `inventory`, numeric `cpu` usage (0–100), integer `memory` used (bytes ≥ 0), `input_check` (below), `reports` array of zero to two reports. `unique_reports()` rejects duplicate leases. |
 
 The optional `metrics` object contains strings of up to 64 characters from one FFmpeg progress block: `frame`, `fps`, `stream_0_0_q`, `bitrate`, `total_size`, `dup_frames`, `drop_frames` and `speed`. Omit unavailable fields. The manager keeps only the latest block per lease in memory.
+
+For local LLM jobs, optional `dialogue: {prompt, output}` carries the current user message and raw generated text so far. Each string accepts up to 65,536 characters; workers send at most 64 KiB each, marking a truncated prefix with an ellipsis. The manager prepends the assigned prompt messages and keeps the latest snapshot in memory only for the active lease. Older workers do not provide previews.
 
 For a running photo job, `progress` is the percentage of images completed and `seconds` is active encoding time through the last completed image. On success the worker sends `photo_seconds`, one positive finite duration in seconds per input, in assignment order. If the list is missing or its length differs from the input count, publication can still succeed but the manager logs a warning and skips training for that lease.
 
@@ -48,8 +50,14 @@ Example decoded heartbeat after enrollment:
 
 - `kind`: `video`, `photo`, `whisper` or `llm`; `lease`: opaque attempt identifier.
 - `targets`: translated staging paths, one per photo or one for the entire job. Write **only** to these, never to the final `output`.
-- `config`: device settings without `rules` or `mode`. GPU/NPU use requires both inventory support and opt-in.
-- `translator`: current recognition and generation settings without `llm_key`, `llm_type` or `default_worker_id`.
+- `config`: device settings without `rules`, `mode` or `llm_busy`. GPU/NPU use requires both inventory support and opt-in.
+- `translator`: current recognition and generation settings without `llm_key`, `llm_type` or `default_worker_id`. For `kind: "llm"`, the manager adds `translator.retry` (System retry count, 0–8) for single-cue retries. Upgrade the manager and local translation workers together for indexed translation.
+
+## Local model loads
+
+Local translation assignments include `check_llm_load: true`. Only on a cache miss, immediately before native loading, the worker sets `request_load: true` on its running LLM report and waits. The manager checks the current one-time pause and daily window. If blocked it recovers the task without a retry and returns the lease in `cancel`. Otherwise the heartbeat reply includes `load_for_ms`, valid no later than the next minute boundary. The worker counts from before sending that heartbeat and requests again if the grant expired in transit. There is only one active inference lease per worker.
+
+Reusing the same plugin and model path requires no grant, even across a window boundary. Once the batch drains and unloads, the next load needs a new grant. Older workers receive dispatch-time filtering only; update both ends for the final load check.
 
 ## Input checks
 
@@ -78,7 +86,7 @@ While a model picker request is pending, the manager includes `ls: {id, path}` i
 1. Save utilization and optional inventory. A fresh inventory clears the recheck request. Rechecks run when idle and suppress new claims until inventory arrives.
 2. Match reports to this worker's running leases. Unknown leases go in `cancel`. Ignore reports already being finalized. Apply progress, fail or start asynchronous publication. A cancellation list suppresses assignment in that reply.
 3. Determine eligibility: `ffmpeg` enables video and image; `whisper` plus a configured ASR path enables recognition; local translation requires a configured model and the chosen backend in `plugins`. An explicit stage pin restricts placement to that worker. Only the default worker can claim unpinned translations.
-4. Re-send an unreported outstanding lease rather than claiming a duplicate. Recover unacknowledged work on pause or a fresh worker inventory. Otherwise claim at most one new job subject to [slot rules](14_eta_scheduling.md). `keep_llm` keeps a local model available between consecutive translations, including input checks. False or absent ends the batch after active inference returns.
+4. Re-send an unreported outstanding lease rather than claiming a duplicate. Recover unacknowledged work on pause or a fresh worker inventory. Otherwise claim at most one new job subject to [slot rules](14_eta_scheduling.md). `keep_llm` keeps a local model available between consecutive translations, including input checks. Publication alone does not retain a model when no translations remain for that worker. False or absent ends the batch after active inference returns. Cancellation stops active inference regardless of `keep_llm`.
 
 ## Pairing and renewal
 

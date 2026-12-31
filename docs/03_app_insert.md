@@ -14,7 +14,7 @@ Under **Add task**, **Video** supports both encoding and subtitle recognition. A
 
 ## Shared input flow
 
-[EditorDialog and EditorContent](../app/insert/editor_layout.tsx) lay out the task editors. Video uses three columns. Photos place outputs above settings beside the input list. Translation uses input and settings columns. The islands stack on narrow screens.
+[EditorDialog, EditorContent and EditorSettings](../app/insert/editor_layout.tsx) lay out the task editors. Video uses three columns. Photos place outputs above settings beside the input list. Translation uses input and settings columns. The islands stack on narrow screens. Photo and translation editors share the scrollable Settings island. [TaskEditor](../app/insert/task_editor.tsx) opens the matching editor for a waiting edit or failed retry.
 
 [EditorActions](../app/insert/editor_actions.tsx) renders Cancel, Insert or Save, availability messages and the busy indicator. The same cancel handler controls the button and Escape. Video blocks dismissal during submission; photos and translation block it only while saving an edit. For new media tasks, `TaskSettingsStatus` shows loading or failure until [manager settings](02_app_routes.md#settings-helpers) are available.
 
@@ -32,21 +32,21 @@ Under **Add task**, **Video** supports both encoding and subtitle recognition. A
 | Component or handler | Responsibility |
 | --- | --- |
 | `FileSelector` | Owns the expanded path, duplicate warning, sortable list and add controls. Locked video and translation edits prevent input changes. |
-| `FileSelectorTitle` | Shows the count, clear action and **+ Add** button for unlocked inputs. For video it exposes Show AV1 and Merge switches, disabled for locked or subtitle-only input. |
-| `FileSelectorItem` | Renders a sortable row, conditional removal, photo destination, AV1/AVIF warning or source language. Photo and video rows share an expandable metadata panel. Video reordering maps visible positions back to the full input list. |
+| `FileSelectorTitle` | Shows the visible count, clear action and **+ Add** button for unlocked inputs. Photos offer **Show AVIF**. Video offers **Show AV1** and **Merge**, disabled for locked or subtitle-only input. |
+| `FileSelectorItem` | Drag an unlocked row to reorder it. Click a photo or video row to toggle metadata. Reordering maps visible positions back to the full input list. |
 | `FileSelectorAddNew` | Opens the [path dialog](../app/components/path_dialog.tsx) at the manager’s last input directory. Handles progress and cancellation. |
 | `handleInsert(path, files?)` | Passes a single file as `[path]`. **Add all files** expands the visible names for subtitles or 1–29 media files and passes the folder for larger media batches. Disabled when there are no matching files. |
 
 [media.ts](../app/insert/media.ts) handles both video and photo requests.
 
 - `probeInputs(type, paths, signal)` sends directory strings to `/web/task/spawn/batch`. For a list of paths it requests `/web/task/spawn` once per distinct path, reports individual errors and returns successful results in order. Video probes return `VideoResponse` objects and photo probes return `ImageInfo` objects. Directory and single-photo probes allow 18 minutes. Single-video probes use the API client default.
-- `submitTask(task, priority, update?, signal?)` posts to `/web/task/submit` with the optional edit UID. The timeout is one minute for video or Whisper and three minutes for a photo batch. The photo editor supplies an abort signal.
+- `submitTask(task, priority, update?, signal?, retry_uid?)` posts to `/web/task/submit` with the optional edit UID. The timeout is one minute for video or Whisper and three minutes for a photo batch. The photo editor supplies an abort signal.
 
 ## Video and Whisper
 
 [video/index.tsx](../app/insert/video/index.tsx) · `VideoInsertTaskDialog` manages files, settings, output refs, per-file or merged arguments and availability. It reuses initial arguments when the original clip sequence is unchanged. Otherwise combining calls the multi-input endpoint; a failed compatibility check turns combining off. The top-level type, not bitrate, selects the pipeline. `videoType` chooses video, whisper_video, whisper_video_llm, whisper or whisper_llm using the selected languages and subtitle-only switch. Photos submit type photo.
 
-- **Transcode worker** (also in Photos) and **Whisper worker** default to **Automatic**. A choice pins only that stage. **LLM worker** preselects the default as in Translate. Per-file language overrides determine which pins apply. Combined submissions create separate editable recognition and video rows.
+- **Transcode worker** (also in Photos) and **Whisper worker** default to **Automatic**. A choice pins only that stage. **LLM worker** preselects the default as in Translate. Per-file language overrides determine which pins apply. Combined submissions appear as one task with separately editable recognition and video stages.
 - **Show AV1** controls which clips participate in validation, merge compatibility, output naming and submission. Hidden clips stay in the editor until cleared or closed.
 - `onCommit()` reads output paths from the active output component. A waiting edit or merged job sends a single payload. After a partial batch failure, the editor keeps failed and hidden clips and removes successful submissions.
 - Nested `onEnd()` clears busy state, navigates new submissions to the dashboard or retries to failures, and calls the parent success handler. Edits stay on the waiting page.
@@ -72,9 +72,13 @@ Under **Add task**, **Video** supports both encoding and subtitle recognition. A
 | [SettingItemFrame](../app/components/settings/frame.tsx) | Uses the compact layout to group each option label, description and control. |
 | `OutputEditDialog` | Drafts rotation, languages and trims. **Advanced** expands the bitrate and filter fields. Requires nonnegative integer trims leaving positive duration, nonnegative integer rates and nonblank pixel format and zscale. Returns updated args or null. |
 
-[video/settings.tsx](../app/insert/video/settings.tsx) · `SettingsPanel` manages job policy, default rotation, subtitle generation, translation priority and advanced encoder controls. The parent-supplied `updateArgs` applies a transformation to merged arguments or to each clip. For example, changing the default rotation updates clips that still match the old default and preserves other rotations. The shared [transcode controls](../app/components/settings/transcode.tsx) use the stacked layout in the video editor. Subtitle-only mode hides deletion, retry, rotation and encoding options.
+[video/settings.tsx](../app/insert/video/settings.tsx) · `SettingsPanel` scrolls independently of the inputs and outputs. **Settings** groups priority, output policy, rotation and retries. **Subtitles** expands when enabled. Selecting an original language reveals the Whisper worker and translation language; selecting a translation language reveals the LLM worker. **Transcode** starts collapsed and retains the worker and [encoder settings](../app/components/settings/transcode.tsx) when closed. Subtitle-only mode hides deletion, rotation, retry and the Transcode island.
+
+The reset buttons restore only their own island's defaults, without saving to the manager. The parent-supplied `updateArgs` applies changes to merged arguments or to each clip. Changing or resetting the default rotation updates clips that still match the old default and preserves other rotations.
 
 ## Photos
+
+**Show AVIF** is off for new batches and starts on when an edit or retry contains AVIF inputs. Hidden photos stay in the editor until cleared or closed. Only visible photos count toward validation, renaming, rotation and submission.
 
 | Source and symbol | Responsibility |
 | --- | --- |
@@ -87,13 +91,15 @@ Under **Add task**, **Video** supports both encoding and subtitle recognition. A
 
 [llm/index.tsx](../app/insert/llm/index.tsx) · `InsertLLMTaskDialog` maintains path/language tuples, a common target language and the optional edit destination. The target must be valid for every original. The LLM worker selector applies to the batch. New tasks preselect the manager’s default worker. Edits and retries preserve the original worker ID; if it is no longer configured, select a replacement. Offline and paused workers remain selectable. Each submitted task includes the chosen ID. Embedded LLM settings affect the manager's shared configuration, not just this job.
 
+**Overwrite** applies to this batch only. It starts from the system default for new translations and preserves the saved choice on edits and retries.
+
 `onCommit()` submits each file independently. An edit uses its explicit output; a retry keeps the previous path if input and target language match. New work derives the path. Failed submissions stay in the dialog for correction.
 
 [llm/function.tsx](../app/insert/llm/function.tsx) exports:
 
 - `getOriginalLanguage(path)`: reads a recognized code immediately before lowercase `.srt`, falling back to English.
 - `getOutputPath(path, destinationLanguage)`: removes the extension and, if present, the preceding dotted segment before appending the target suffix. For example, `film.en.srt` becomes `film.ja.srt`. It does not check whether the removed segment is a language code.
-- `submitTask(task, update?)`: posts one SRT job to `/web/task/submit/llm`, passing the UID only for an edit.
+- `submitTask(task, update?, retry_uid?)`: posts one SRT job to `/web/task/submit/llm`, passing the stage UID for an edit or linked retry.
 
 ## Batch renaming
 

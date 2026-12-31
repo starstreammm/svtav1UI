@@ -37,7 +37,11 @@ export function RetrySetting({ settings, onChange, editor }: SettingsProps & { e
     return (
         <SettingSlider
             title="Retry"
-            desc="Number of times to retry a failed task."
+            desc={
+                editor
+                    ? "Number of times to retry a failed task."
+                    : "Retries per failed media task or missing translation line. Lines still missing are omitted."
+            }
             value={settings.retry}
             onChange={(retry) => onChange({ ...settings, retry })}
             min={0}

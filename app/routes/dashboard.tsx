@@ -21,6 +21,7 @@ import { Load, PauseButton } from "~/components/fleet";
 import { api } from "~/hooks/api";
 import { TaskDialog } from "~/components/task_list";
 import TaskDetails from "~/components/task_details";
+import LiveDialogue from "~/components/live_dialogue";
 import type { ApiRunning } from "~/models/running";
 import type { TaskInfo } from "~/models/task";
 import { useNavigate } from "react-router";
@@ -43,6 +44,7 @@ const phases = {
 
 function ProgressPanel({ task }: { task: ApiRunning }) {
     const action = useFleetAction();
+    const [dialogueOpen, setDialogueOpen] = useState(false);
     const { metrics, phase, media_seconds: total } = task;
     const fields: TaskField[] = [
         ["Elapsed", duration(task.elapsed)],
@@ -91,17 +93,25 @@ function ProgressPanel({ task }: { task: ApiRunning }) {
                 <Typography variant="body2" sx={{ fontWeight: 650 }}>
                     {task.detail || phases[phase]}
                 </Typography>
-                <ConfirmButton
-                    size="small"
-                    color="error"
-                    disabled={action.isPending}
-                    question="Cancel this task and move it to Failed?"
-                    onConfirm={() => action.mutate({ path: `task/running/cancel?uid=${task.uid}` })}
-                >
-                    Cancel task
-                </ConfirmButton>
+                <Stack direction="row" sx={{ gap: 1, ml: "auto" }}>
+                    {task.kind === "llm" && (
+                        <Button size="small" aria-haspopup="dialog" onClick={() => setDialogueOpen(true)}>
+                            Live dialogue
+                        </Button>
+                    )}
+                    <ConfirmButton
+                        size="small"
+                        color="error"
+                        disabled={action.isPending}
+                        question="Cancel this task and move it to Failed?"
+                        onConfirm={() => action.mutate({ path: `task/running/cancel?uid=${task.uid}` })}
+                    >
+                        Cancel task
+                    </ConfirmButton>
+                </Stack>
             </Stack>
             <TaskFields items={fields} />
+            {dialogueOpen && <LiveDialogue task={task} onClose={() => setDialogueOpen(false)} />}
         </Stack>
     );
 }
@@ -217,6 +227,8 @@ export default function Dashboard() {
         devices: FleetDevice[];
         running: ApiRunning[];
         waiting: number;
+        waiting_groups: number;
+        waiting_llm: number;
         failed: number;
     }>("dashboard");
     if (isError) return <Alert severity="error">Could not refresh the dashboard.</Alert>;
@@ -236,7 +248,10 @@ export default function Dashboard() {
                         divider={<Divider flexItem orientation="vertical" />}
                         spacing={{ xs: 1.5, md: 3 }}
                     >
-                        <ButtonBase onClick={() => navigate("/waiting")}>{data.waiting} waiting</ButtonBase>
+                        <ButtonBase onClick={() => navigate("/waiting")}>
+                            {data.waiting_groups} waiting
+                        </ButtonBase>
+                        <ButtonBase onClick={() => navigate("/llm-waiting")}>{data.waiting_llm} translate</ButtonBase>
                         <ButtonBase
                             onClick={() => navigate("/failed")}
                             sx={{ color: data.failed ? "error.main" : undefined }}

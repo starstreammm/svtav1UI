@@ -2,19 +2,19 @@
 
 [Contents](00_app_overview.md) · [Shared components](01_app_core.md) · [Task editors](03_app_insert.md) · [HTTP API](04_manager_http.md)
 
-These are browser routes from [routes.ts](../app/routes.ts), **not** manager endpoints. For example, `/waiting` displays data from `GET /web/task/waiting`. The dashboard polls every 833 ms to match the worker heartbeat. The device page polls every three seconds. Waiting queues poll every five seconds outside edits and dragging. History loads on mount and refreshes after changes.
+These are browser routes from [routes.ts](../app/routes.ts), **not** manager endpoints. For example, `/waiting` displays data from `GET /web/task/waiting`. The dashboard polls every 833 ms to match the worker heartbeat. The device page polls every three seconds. Waiting queues poll every five seconds outside edits and dragging. History refreshes every five seconds and after changes.
 
 ## Navigation
 
 | Browser path | Source and behavior |
 | --- | --- |
 | Shared layout | [frame.tsx](../app/routes/frame.tsx) · `Home()` renders the app bar, responsive navigation, outlet and three health-gated Add task actions. `groups` defines navigation labels and paths. Local `close()` clears the active insert dialog. |
-| `/`, `/dashboard` | [dashboard.tsx](../app/routes/dashboard.tsx) · `Dashboard()` polls running work, online physical and virtual devices and waiting/failed counts. Resolves device IDs to aliases or hardware names and exposes per-device pause and utilization. |
+| `/`, `/dashboard` | [dashboard.tsx](../app/routes/dashboard.tsx) · `Dashboard()` polls running work and online physical and virtual devices. Separate counts link to the media queue, translation queue and failed history. Resolves device IDs to aliases or hardware names and exposes per-device pause and utilization. |
 | `/devices` | [devices.tsx](../app/routes/devices.tsx) · `Devices()` lists paired devices, manages invitations and editing, and offers confirmation, instant/drain pause, resume, confirmed shutdown for online `-d` workers, virtual device offline control, a scheduled pause and revocation. Polls the device list every three seconds. The pairing dialog separately checks enrollment every second. |
 
 ### Dashboard and devices
 
-- Each [running row](../app/models/running.ts) opens the queue’s `TaskDialog` and fetches its original inputs and settings on demand. The separate arrow button opens live progress, phase-specific metrics and confirmed cancellation.
+- Each [running row](../app/models/running.ts) opens the queue’s `TaskDialog` and fetches its original inputs and settings on demand. The separate arrow button opens live progress, phase-specific metrics and confirmed cancellation. For translations, [Live dialogue](../app/components/live_dialogue.tsx) beside **Cancel task** shows the prompt and model output. It polls only while open and follows new output unless you scroll up.
 - The **Add device** [IconMenu](../app/components/icon_menu.tsx) starts pairing on primary click. Hover, press Down Arrow or use the touch menu for **Pair a device** and **Add virtual device**. Opening the menu alone creates no invitation.
 - `PairingDialog` receives an `Invitation` containing the future device ID and one-time code. `validAddress(host)` checks the hostname or IP before the dialog appends `@address` for both copy buttons. Each waiting status check extends the deadline by 13 seconds. Enrollment immediately opens the new worker’s settings and refreshes the list. Canceling revokes the invitation.
 - [`VirtualDeviceDialog`](../app/components/virtual_device_dialog.tsx) creates or edits a manager-side API provider. The dialog sends the alias, base URL, model ID and API key. A blank key keeps the saved secret only if the URL stays the same.
@@ -22,14 +22,17 @@ These are browser routes from [routes.ts](../app/routes.ts), **not** manager end
 - `Editor({device, onClose})` maintains a draft of one device's configuration. Click the name in the title to edit it. Blur saves only the name, defaulting to the hostname. `change(patch)` merges a configuration patch; [PrefixRules](../app/components/prefix_rules.tsx) edits and reorders mappings. Both paths accept typing or folder selection. Save requires nonempty find patterns and [mapping verification](07_fleet_protocol.md#mapping-checks) for new or changed rules. Errors leave the draft open. The first full configuration save enables dispatch; later edits preserve the pause state. [Import and Export](../app/components/device_settings_files.tsx) read and download JSON drafts locally for either device type. Import requires matching settings and does not save. Certificates, status and API keys are excluded.
 - **Installed tools** checks automatically once per setup dialog when the worker is online. After setup, **Device settings** shows a **Check** button instead. The last report controls the **Whisper models** and **Local inference** sections independently, including the list of installed backends. [PathField](../app/components/path_dialog.tsx) browses BIN/GGUF files on the selected worker. Local inference also accepts a model directory. The last selected folder is remembered per worker. Neither check saves the draft. The latest result is also under **Info** alongside the separate capability inventory.
 - `DeviceActions` handles settings, information, background shutdown, virtual device availability and deletion. [WorkerAvailability](../app/components/worker_availability.tsx) converts a local date and time into a Unix deadline for the pause alarm. [IconMenu](../app/components/icon_menu.tsx) provides the menu interactions.
+- On local LLM devices, **Pause → Pause LLM until…** sets, edits or clears a one-time restriction. **Settings → LLM busy time** saves a separate daily window with the browser’s time zone. Clear both times to disable it. Neither stops a loaded model or pauses media. Settings exports include the daily window but not the one-time pause.
 
 ## Waiting queues
+
+Waiting, Completed and Failed group stages by submission within each state. The same task can appear in multiple lists with different tags. Open a row to switch between stage details. Running stages stay separate.
 
 Waiting, Completed and Failed share a filter menu. Hover or click the filter icon to select any combination of Video, Photo, Subtitle and Translate. A row matches any selected tag, including linked subtitles on completed videos. **All tasks** clears the selection. Photo rows show the common input directory and file count.
 
 | Source | Functions and behavior |
 | --- | --- |
-| [waiting/index.tsx](../app/routes/waiting/index.tsx) · `/waiting` | `WaitingQueue` owns both lists. Its title island contains the count, scroll preference and (for media) filters. Visible positions start at `No.001` in each queue; actions still use UIDs. Click a row for details, drag to reorder, or use move-to-top, edit and delete. The projected finish includes queueing. |
+| [waiting/index.tsx](../app/routes/waiting/index.tsx) · `/waiting` | `WaitingQueue` owns both lists. Both titles show the count and latest local finish across the full queue, independent of filters. A partial estimate excludes unknown finishes. A dash means no estimate is available. Visible positions start at `No.001` in each queue; actions still use UIDs. Click a row for details, drag to reorder, or use move-to-top, edit and delete. The projected finish includes queueing. |
 | `move(task, index)` | Resolve drag positions against the unfiltered list; send neighboring UIDs and reload the forecast. Move to top targets the whole queue. |
 | [waiting/llm_index.tsx](../app/routes/waiting/llm_index.tsx) · `/llm-waiting` | Renders the same queue with source and target languages. |
 | [task_details.tsx](../app/components/task_details.tsx) | `TaskDetails` shows source files, destinations, output policy and task-specific settings. Running and failed rows reuse these islands. |
@@ -38,19 +41,19 @@ Waiting, Completed and Failed share a filter menu. Hover or click the filter ico
 
 | Symbol | Behavior |
 | --- | --- |
-| `ApiSort` | Moved UID and optional preceding/following UIDs (`last`, `next`). Omit a missing neighbor at a list edge. |
+| `ApiSort` | Group IDs for Waiting, stage IDs for Translations. Send the moved ID and optional preceding/following IDs (`last`, `next`). Omit a missing neighbor at a list edge. |
 | `fetchWaitingList(path)` | Uses the same path as the query key: `task/waiting` for media/Whisper or `task/waiting/llm` for translations. |
 | `resortWaitingItem(sort)` | Posts neighbor IDs to the shared sort endpoint. |
-| `deleteWaitingItem(uid)` | Deletes any waiting job by UID through the shared waiting route. |
+| `deleteWaitingItem(task)` | Deletes the row’s queued stages by UID. A translation awaiting publication has no separate action yet. |
 
 ## Completed and failed history
 
 Both pages use [HistoryList](../app/components/history_list.tsx) and [useHistory](../app/hooks/history.ts). The query key is the manager-relative path. Clearing requires confirmation, posts to the matching clear endpoint and refreshes that list on success. The manager retains published files and ETA observations.
 
-- [Completed](../app/routes/completed/index.tsx) at `/completed` uses UID-keyed rows. Click for execution details or delete individual history entries. Video results include linked published subtitles. [Details](../app/components/task_details.tsx) compare input/output photos, show video metadata and arguments, or display SRT paths and languages.
-- [Failed](../app/routes/failed/index.tsx) at `/failed` computes retry availability. The shared list handles deletion by UID. [FailedItem](../app/routes/failed/item.tsx) selects the editor and dialog details by task type. It reuses the shared task details. [ErrorDetailsDialog](../app/routes/failed/dialog.tsx) lists the errors for each attempt.
+- [Completed](../app/routes/completed/index.tsx) at `/completed` uses group IDs. Deleting a row removes its displayed completed stages only. Video results include linked published subtitles. [Details](../app/components/task_details.tsx) compare input/output photos, show video metadata and arguments, or display SRT paths and languages.
+- [Failed](../app/routes/failed/index.tsx) at `/failed` computes retry availability. The shared list handles deletion by UID. [FailedItem](../app/routes/failed/item.tsx) shares the [stage action](../app/components/stage_action.tsx) and [task editor](../app/insert/task_editor.tsx) with Waiting. [ErrorDetailsDialog](../app/routes/failed/dialog.tsx) lists the errors for each attempt.
 
-**Retry versus edit:** retry opens a prefilled editor and submits a new job. Only after submission does the page request deletion of the failure, refreshing history when deletion succeeds. Canceling leaves the failure in place. Editing a waiting row instead sends its existing UID as `update`.
+**Retry versus edit:** choose a stage when several are shown. A linked retry sends `retry_uid` to requeue just that failure without losing its group. Standalone retries create a new job and then delete the original failure. Canceling leaves the failure in place. Editing uses the waiting stage UID as `update`.
 
 ## Settings pages
 
@@ -58,7 +61,7 @@ Three manager objects back four screens. A page reset merges just its group of d
 
 | Browser path and source | Components and actions |
 | --- | --- |
-| [sys_settings.tsx](../app/routes/settings/sys_settings.tsx) · `/sys_settings` | `SystemSettingPage()` shows UI/manager versions, the fleet-wide certificate inactivity limit, task-list prefix hiding, overwrite, deletion and retry options. It reads the manager version from `settings/version`. The `recheck` mutation requests new inventory and invalidates health. |
+| [sys_settings.tsx](../app/routes/settings/sys_settings.tsx) · `/sys_settings` | `SystemSettingPage()` shows UI/manager versions, the fleet-wide certificate inactivity limit, task-list prefix hiding, overwrite, deletion and retry options. **Scroll to top** is a browser preference shared by both waiting lists. It follows tasks moved into first place. It reads the manager version from `settings/version`. The `recheck` mutation requests new inventory and invalidates health. |
 | [tran_settings.tsx](../app/routes/settings/tran_settings.tsx) · `/tran_settings` | `TranscodeSettingPage()` groups rate control, preset, key interval, lookahead and scene detection under Video, and CRF and photo preset under Photo. |
 | [whisper_settings.tsx](../app/routes/settings/whisper_settings.tsx) · `/whisper_settings` | `WhisperSettingPage()` edits recognition and VAD fields in shared translator settings and shows Whisper availability. Device-specific model paths belong on the Device page. |
 | [llm_settings.tsx](../app/routes/settings/llm_settings.tsx) · `/llm_settings` | The Translation page and translation dialog share [TranslationFields](../app/components/settings/translation.tsx) for generation limits, temperature and a JSON array prompt. Only the standalone page edits the prompt and sets the default worker. [WorkerSelector](../app/components/worker_selector.tsx) lists the same configured workers here and in the insert dialog. |
@@ -71,6 +74,6 @@ Three manager objects back four screens. A page reset merges just its group of d
 - `useSettings("system")` serves the certificate limit and display prefixes; `useSettings("transcode")` serves System and Transcoder; `useSettings("translator")` serves Whisper and Translation. The hook returns `{config, update, isError}`. It serializes full-object saves per group, shows pending values, caches the server response and refreshes health after translator writes.
 - `useTaskSettings(initial?)` reads the manager’s transcode defaults for new tasks or starts from the saved settings for an edit or retry. Changes stay in the editor. Video **Reset** refetches the manager defaults without writing them.
 - [default.tsx](../app/routes/settings/default.tsx) holds reset values. System resets fleet and task defaults, including enabling source deletion. Transcoder resets encoding options. Whisper resets recognition and VAD parameters while model paths stay on each device. Translation resets the prompt and generation settings and returns to automatic worker selection. Manager API credentials and virtual devices remain configured.
-- [settings/frame.tsx](../app/components/settings/frame.tsx) provides `SettingItemFrame` for a horizontal, stacked or compact control with a description tooltip, `SettingSwitch` for boolean options, `SettingsStatus` for loading and error messages, `SettingTitleFrame` for the shared heading and optional actions, and `SettingSection` for content islands.
+- [settings/frame.tsx](../app/components/settings/frame.tsx) provides `SettingItemFrame` for a horizontal, stacked or compact control with a description tooltip, `SettingSwitch` for boolean options, `SettingsStatus` for loading and error messages, `FunctionStatus` for Whisper and translation availability, `SettingTitleFrame` for the shared heading and optional actions, and `SettingSection` for content islands.
 - [settings/slider.tsx](../app/components/settings/slider.tsx) provides `SettingSlider`. It can display the value or an editable numeric field; typed values are clamped and rounded to a step relative to the minimum.
 - [settings/transcode.tsx](../app/components/settings/transcode.tsx) shares overwrite, source deletion and retry controls between System and media editors. `VideoSettings` and `PhotoSettings` also serve the Transcoder page. The video editor places `BitrateSetting` above its advanced section and exposes `minsection_pct` there. The page and editors supply different change handlers: only settings pages write manager defaults.

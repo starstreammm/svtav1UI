@@ -1,6 +1,6 @@
 [project]
 name = "svtav1ui"
-version = "5.0.0rc2"
+version = "5.0.0rc3"
 description = "Distributed SVT-AV1 and subtitle task manager"
 readme = "README.md"
 authors = [

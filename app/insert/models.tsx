@@ -1,6 +1,12 @@
 import type { VideoInfo, VideoTranscodeArgs } from "~/models/task";
 import { type LanguageKey } from "~/models/const";
 
+type SavedTask<T> = T & { uid: number; linked?: boolean };
+
+export type EditorProps<T> = {
+    onClose: () => void;
+    onCancel: () => void;
+} & ({ edit_task?: SavedTask<T>; retry_task?: never } | { retry_task: SavedTask<T>; edit_task?: never });
 
 export interface VideoInsertConfig {
     priority: boolean;
