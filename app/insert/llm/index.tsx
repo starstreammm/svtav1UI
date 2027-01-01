@@ -32,7 +32,6 @@ export default function InsertLLMTaskDialog({
     const { data: health } = useHealthQuery(false);
     const workers = health?.llm_workers ?? [];
     const initialTask = edit_task ?? retry_task;
-    const retryUid = retry_task?.linked ? retry_task.uid : undefined;
     const { settings, isError: defaultsError } = useTaskSettings();
     const [overwriteDraft, setOverwrite] = useState(initialTask?.overwrite);
     const overwrite = overwriteDraft ?? settings?.overwrite;
@@ -99,14 +98,17 @@ export default function InsertLLMTaskDialog({
                               : getOutputPath(file[0], destLang),
                     },
                     edit_task?.uid,
-                    retryUid,
+                    retry_task?.uid,
                 ),
             ),
         )
             .then((results) => {
-                if (edit_task || retryUid) {
+                if (initialTask) {
                     if (results[0].status === "fulfilled") {
-                        pushMsg(retryUid ? "Stage requeued." : "Translation task updated.", "success");
+                        pushMsg(
+                            retry_task ? "New translation task queued." : "Translation task updated.",
+                            "success",
+                        );
                         onClose();
                     }
                     return;
@@ -121,21 +123,20 @@ export default function InsertLLMTaskDialog({
                 } else {
                     pushMsg(`Submit ${files.length} LLM task(s) successfully.`, "success");
                     onClose();
-                    if (retry_task) navigate("/failed");
-                    else navigate("/dashboard");
+                    navigate("/dashboard");
                 }
             })
             .finally(() => setInserting(false));
     };
 
-    const cancel = (edit_task || retryUid) && inserting ? undefined : onCancel;
-    const title = edit_task ? "Edit Task" : retryUid ? "Retry Translation" : "Add Translation Task(s)";
+    const cancel = initialTask && inserting ? undefined : onCancel;
+    const title = edit_task ? "Edit task" : retry_task ? "Retry translation" : "Add translation task(s)";
     return (
         <EditorDialog title={title} onClose={cancel}>
             <EditorContent layout="translation">
                 <FileSelector
                     type="llm"
-                    locked={!!edit_task || !!retryUid}
+                    locked={!!initialTask}
                     duplicatePath={duplicatePath}
                     disable_remove={retry_task ? 1 : 0}
                     files={files}
@@ -160,21 +161,21 @@ export default function InsertLLMTaskDialog({
                                 }}
                             >
                                 <PathField
-                                    label="Output Path"
+                                    label="Output path"
                                     value={outputDir}
                                     onChange={setOutputDir}
                                     purpose="output"
                                 />
                                 <TextField
                                     fullWidth
-                                    label="Output File Name"
+                                    label="Output file name"
                                     value={outputName}
                                     onChange={(event) => setCustomName(event.target.value)}
                                     error={!!outputError}
                                     helperText={outputError}
                                 />
                             </Box>
-                            <SettingItemFrame title="Original Language">
+                            <SettingItemFrame title="Original language">
                                 <Select
                                     value={originals[0]}
                                     onChange={(event) =>
@@ -198,7 +199,7 @@ export default function InsertLLMTaskDialog({
                         disabled={inserting}
                         onChange={setOverwrite}
                     />
-                    <SettingItemFrame title="Translate Language" layout="inline">
+                    <SettingItemFrame title="Translate language" layout="inline">
                         <LanguageSelector
                             kind="destination"
                             wide
@@ -228,8 +229,7 @@ export default function InsertLLMTaskDialog({
                 </EditorSettings>
             </EditorContent>
             <EditorActions
-                editing={!!edit_task}
-                retrying={!!retryUid}
+                action={edit_task ? "Save" : retry_task ? "Retry" : "Insert"}
                 busy={inserting}
                 canSubmit={canSubmit}
                 lock={lock}

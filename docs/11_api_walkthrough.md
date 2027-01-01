@@ -119,7 +119,7 @@ The empty `cancel` list lets the job continue. `job: null` means no additional a
 | The Whisper result contains `/media/film.en.srt` | Recognition finished. Look for the new translation under `GET /web/task/waiting/llm` or in the dashboard. |
 | The LLM result contains `/media/film.fr.srt` | The final subtitle was published. Each completed stage has its own UID, executing worker and finish timestamp. |
 
-If a stage fails, inspect `GET /web/task/failed` for the error list and compare the manager and worker paths. An automatic retry keeps the UID but changes the lease. A linked manual retry uses `retry_uid` to keep the same UID and group. A standalone resubmission creates a new UID. A failed translation does not imply that the earlier MP4 or English SRT must be regenerated.
+If a stage fails, inspect `GET /web/task/failed` for the error list and compare the manager and worker paths. An automatic retry keeps the UID but changes the lease. A manual retry uses `retry_uid` to identify the failure and returns a new UID outside the original group. A failed translation does not imply that the earlier MP4 or English SRT must be regenerated.
 
 ## 5. Recover a disconnected worker
 

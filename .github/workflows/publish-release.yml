@@ -1,4 +1,4 @@
-name: Build and publish SVT-AV1 UI
+name: Publish release archives and Docker images
 
 on:
     push:
@@ -42,7 +42,7 @@ jobs:
                   path: release/*.tar.gz
                   if-no-files-found: error
 
-    native:
+    worker:
         strategy:
             fail-fast: false
             matrix:
@@ -64,35 +64,76 @@ jobs:
         steps:
             - uses: actions/checkout@v7
             - uses: dtolnay/rust-toolchain@stable
-            - name: Install Linux toolchains
-              if: runner.os == 'Linux'
-              run: |
-                  sudo apt-get update
-                  sudo apt-get install -y libclang-dev
-            - name: Locate Windows libclang
-              if: runner.os == 'Windows'
-              run: echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
-            - name: Build and package native worker and llama.cpp plugin
+            - name: Build and package the native worker
               run: |
                   cargo build --release --locked --manifest-path worker/Cargo.toml
-                  sh inference/build.sh llama
                   mkdir release
                   case "$RUNNER_OS" in
                       Windows) worker=svt-worker.exe ;;
                       *) worker=svt-worker ;;
                   esac
                   tar -czf "release/worker_${PLATFORM}_$GITHUB_REF_NAME.tar.gz" -C worker/target/release "$worker"
-                  tar -czf "release/inference-llama_${PLATFORM}_$GITHUB_REF_NAME.tar.gz" -C inference/plugins .
-            - name: Build and package the MLX plugin and shader downloader
-              if: runner.os == 'macOS'
-              run: |
-                  sh inference/build.sh mlx
-                  tar -czf "release/inference-mlx_${PLATFORM}_$GITHUB_REF_NAME.tar.gz" \
-                      -C inference/plugins libsvt_mlx.dylib \
-                      -C "$GITHUB_WORKSPACE/inference" download-mlx-metallib.sh
             - uses: actions/upload-artifact@v7
               with:
                   name: release-${{ matrix.platform }}
+                  path: release/*.tar.gz
+                  if-no-files-found: error
+
+    inference:
+        strategy:
+            fail-fast: false
+            matrix:
+                backend: [llama]
+                platform: [linux-amd64, linux-arm64, macos-arm64, windows-amd64]
+                include:
+                    - backend: mlx
+                      platform: macos-arm64
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            actions: write
+            checks: read
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+            - uses: ./.github/actions/inference-cache
+              id: cache
+              with:
+                  backend: ${{ matrix.backend }}
+                  platform: ${{ matrix.platform }}
+            - name: Build the missing plugin on the default branch
+              if: ${{ !steps.cache.outputs.matched-key }}
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  BRANCH: ${{ github.event.repository.default_branch }}
+                  BACKEND: ${{ matrix.backend }}
+                  PLATFORM: ${{ matrix.platform }}
+              run: |
+                  args=()
+                  if [[ "$BACKEND" == llama ]]; then
+                      args+=(-f "inputs[platform]=$PLATFORM")
+                  fi
+                  run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build-$BACKEND.yml/dispatches" \
+                      -H "X-GitHub-Api-Version: 2026-03-10" -f ref="$BRANCH" \
+                      -f "inputs[revision]=$GITHUB_SHA" "${args[@]}" --jq '.workflow_run_id')
+                  gh run watch "$run_id" --exit-status --interval 15
+            - uses: actions/cache/restore@v6
+              with:
+                  path: ${{ steps.cache.outputs.archive }}
+                  key: ${{ steps.cache.outputs.prefix }}latest
+                  restore-keys: ${{ steps.cache.outputs.prefix }}
+                  enableCrossOsArchive: true
+                  fail-on-cache-miss: true
+            - name: Apply the release tag to the plugin archive
+              env:
+                  ARCHIVE: ${{ steps.cache.outputs.archive }}
+              run: |
+                  mkdir release
+                  mv "$ARCHIVE" "release/${ARCHIVE%.tar.gz}_$GITHUB_REF_NAME.tar.gz"
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: release-${{ matrix.backend }}-${{ matrix.platform }}
                   path: release/*.tar.gz
                   if-no-files-found: error
 
@@ -128,14 +169,14 @@ jobs:
                       ${{ steps.amd64.outputs.cache-matched-key && 'arm64'
                           || steps.arm64.outputs.cache-matched-key && 'amd64' || 'both' }}
               run: |
-                  run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ffmpeg.yml/dispatches" \
+                  run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build-ffmpeg.yml/dispatches" \
                       -H "X-GitHub-Api-Version: 2026-03-10" -f ref="$BRANCH" \
                       -f "inputs[platform]=$PLATFORM" -f "inputs[revision]=$GITHUB_SHA" \
                       --jq '.workflow_run_id')
                   gh run watch "$run_id" --exit-status --interval 15
 
     publish:
-        needs: [web, native, ffmpeg]
+        needs: [web, worker, inference, ffmpeg]
         runs-on: ubuntu-latest
         permissions:
             contents: write

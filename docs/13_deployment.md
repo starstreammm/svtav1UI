@@ -40,6 +40,10 @@ In AIO, [Supervisor](../docker/aio.ini) starts the local worker with `nice -n 19
 
 ## Container shutdown
 
+**Safe close** in the WebUI drains the fleet before shutting down Uvicorn. The manager then signals its Supervisor parent to stop nginx and exit, which also ends `tini`. AIO does not restart its local worker on a clean exit. In the separate worker image, `tini` exits with the worker.
+
+Use `restart: on-failure` for all three services. Recreate existing containers with the updated templates: `unless-stopped` and `always` can restart a container immediately after a clean in-app shutdown. With `on-failure`, services also need to be started explicitly after a Docker daemon restart.
+
 In the manager and AIO images, `tini` runs as PID 1 and forwards Docker's `SIGTERM` to foreground [supervisord](../docker/supervisord.conf). In AIO, Supervisor first sends `SIGINT` to the [local worker and its subprocesses](../docker/aio.ini). It then sends `SIGTERM` to the [Python manager](../docker/manager.ini) and `SIGQUIT` to the nginx master so both can shut down together.
 
 ## Pairing and persistent state
@@ -59,11 +63,11 @@ docker compose -f docker/compose/aio.yml pull
 docker compose -f docker/compose/aio.yml up -d
 ```
 
-Use matching manager and worker releases. The [SQLite initializer](06_manager_queue.md#state-and-storage) creates the entire schema and seeds the UID sequence in one transaction **only on an empty database**. It does not patch or repair existing schemas.
+Use matching manager and worker releases. The [SQLite initializer](06_manager_queue.md#state-and-storage) creates the entire schema and seeds the UID sequence in one transaction **only on an empty database**. Schema v9 is the baseline for in-place upgrades. A database already at the current version needs no patch.
 
 ## Native release archives
 
-The [GitHub release workflow](../.github/workflows/publish.yml) names the WebUI archive `webui_<version>.tar.gz` and worker and inference archives `<type>_<platform>_<version>.tar.gz`. The version is the full Git tag, including any leading `v` and prerelease suffix. For example, `webui_v5.0.0-rc1.tar.gz` and `worker_linux-amd64_v5.0.0-rc1.tar.gz` belong to the same release.
+The [GitHub release workflow](../.github/workflows/publish-release.yml) names the WebUI archive `webui_<version>.tar.gz` and worker and inference archives `<type>_<platform>_<version>.tar.gz`. The version is the full Git tag, including any leading `v` and prerelease suffix. For example, `webui_v5.0.0-rc1.tar.gz` and `worker_linux-amd64_v5.0.0-rc1.tar.gz` belong to the same release.
 
 There is no manager archive. The WebUI archive contains only the static client. Deploy the manager with the `manager` or `aio` image.
 
@@ -118,15 +122,17 @@ The templates reference published images. To use the local builds, change the co
 
 Before tagging, replace [RELEASE_NOTES.md](RELEASE_NOTES.md) with a brief summary of changes since the previous release tag, including any upgrade steps. Commit the notes with the release. The workflow uses the file from the tagged commit as the GitHub release description instead of generating notes from pull requests.
 
-The `macos-arm64` job requires a registered runner with the `self-hosted`, `macOS` and `ARM64` labels. Start it on an Apple silicon Mac with the [inference build prerequisites](../README.md#inference-plugins) before pushing release tags. Only push trusted revisions: the workflow runs their build scripts directly on the Mac. Linux and Windows jobs still use GitHub-hosted runners.
+The `macos-arm64` jobs require a registered runner with the `self-hosted`, `macOS` and `ARM64` labels. Start it on an Apple silicon Mac with the [inference build prerequisites](../README.md#inference-plugins) and `zstd` for cross-platform cache sharing. Only push trusted revisions: plugin builds can run on the Mac on pushes to `main` as well as releases. Linux and Windows jobs use GitHub-hosted runners.
 
-A Git tag push starts the workflow. The web job packages the SPA. Native runners build the workers and inference libraries. The workflow checks the [FFmpeg caches](15_ffmpeg.md#github-actions-cache) for both Linux architectures and waits for any missing builds. The publish job restores the cached tools, builds all three multi-platform images for `linux/amd64` and `linux/arm64`, creates the GitHub release, then copies the images to both `docker.io/starstreammm/svtav1ui` and `ghcr.io/starstreammm/svtav1ui`.
+The [llama.cpp](../.github/workflows/build-llama.yml) and [MLX](../.github/workflows/build-mlx.yml) workflows cache unversioned archives per platform. Pushes to `main` rebuild the affected backend when its source directory or workflow changes. Changes to the shared build script, ABI header or cache action affect both; the shader downloader affects only MLX. To force a refresh, run the corresponding workflow on `main` with **revision** blank. For llama.cpp, choose one platform or **all**.
 
-Only the WebUI and native release archives use temporary Actions artifacts. The publish job extracts the Linux workers from the release archives for the images. After successful publication, a cleanup job removes the temporary artifacts from that run, leaving the archives on the GitHub release and the FFmpeg caches available for later tags. Failed runs retain their inputs for retries.
+A Git tag push starts **Publish release archives and Docker images**. It builds the WebUI and workers and checks the plugin and [FFmpeg caches](15_ffmpeg.md#github-actions-cache) against the tagged sources. For each miss it dispatches the corresponding build on the default branch with the tagged commit and waits for it to finish. It adds the tag to the plugin archive names without recompiling cached plugins.
+
+The publish job collects the release archives from temporary Actions artifacts, extracts the Linux workers and restores the cached media tools. It builds all three multi-platform images for `linux/amd64` and `linux/arm64`, creates the GitHub release, then copies the images to both `docker.io/starstreammm/svtav1ui` and `ghcr.io/starstreammm/svtav1ui`. After successful publication, cleanup removes that run's temporary artifacts but keeps the caches for later tags. Failed runs retain their inputs for retries.
 
 | Git tag example | Versioned tags published on both registries | Moving tags updated |
 | --- | --- | --- |
-| `v5.1.0` | `manager-v5.1.0`, `worker-v5.1.0`, `aio-v5.1.0` | `manager`, `worker`, `aio` and `latest` (AIO) |
+| `v5.2.0` | `manager-v5.2.0`, `worker-v5.2.0`, `aio-v5.2.0` | `manager`, `worker`, `aio` and `latest` (AIO) |
 | `v5.0.1-rc1` | `manager-v5.0.1-rc1`, `worker-v5.0.1-rc1`, `aio-v5.0.1-rc1` | None |
 | `v5.0.1-beta2` | `manager-v5.0.1-beta2`, `worker-v5.0.1-beta2`, `aio-v5.0.1-beta2` | None |
 

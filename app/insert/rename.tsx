@@ -26,6 +26,7 @@ import UndoRoundedIcon from "@mui/icons-material/UndoRounded";
 import DriveFileRenameOutlineRoundedIcon from "@mui/icons-material/DriveFileRenameOutlineRounded";
 import useLocalStorage from "~/hooks/storage";
 import { ColumnWidth, NobarOverflow } from "~/components/frame";
+import { FileIndex } from "~/components/task_info";
 import { pushError } from "~/components/error_popout";
 
 export function defaultStem(path: string) {
@@ -48,19 +49,19 @@ export function RenameActions({
                 size="small"
                 variant="outlined"
                 color="secondary"
-                aria-label="Reset Default Name"
-                title="Reset Default Name"
+                aria-label="Reset default name"
+                title="Reset default name"
                 startIcon={<UndoRoundedIcon />}
                 question="Reset all files to their default names? This cannot be undone."
                 onConfirm={onReset}
             >
-                <span className="rename-label">Reset Default Name</span>
+                <span className="rename-label">Reset default name</span>
             </ConfirmButton>
             <Button
                 size="small"
                 variant="contained"
-                aria-label="Batch Rename"
-                title="Batch Rename"
+                aria-label="Batch rename"
+                title="Batch rename"
                 startIcon={<DriveFileRenameOutlineRoundedIcon />}
                 onClick={() => {
                     try {
@@ -70,15 +71,14 @@ export function RenameActions({
                     }
                 }}
             >
-                <span className="rename-label">Batch Rename</span>
+                <span className="rename-label">Batch rename</span>
             </Button>
             {names && <BatchRenameDialog files={names} onClose={() => setNames(null)} onRename={onRename} />}
         </>
     );
 }
 
-const RenameType = ["Replace Text", "Regex Replace", "Add Text", "Format"] as const;
-const formatKeys = ["Name and Index", "Name and Counter"] as const;
+const RenameType = ["Replace text", "Regex replace", "Add text", "Format"] as const;
 
 function BatchRenameDialog({
     files,
@@ -144,7 +144,7 @@ function BatchRenameDialog({
         <Dialog open onClose={onClose} maxWidth="md" fullWidth>
             <DialogTitle>
                 <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    Batch Rename
+                    Batch rename
                     <Tabs
                         value={type}
                         onChange={(_, v) => setType(v)}
@@ -165,7 +165,7 @@ function BatchRenameDialog({
                 <ColumnWidth width="50%" gap={3}>
                     {(type === 0 || type === 1) && (
                         <>
-                            <TitledItem title={type === 0 ? "Original Text" : "Regex Pattern"}>
+                            <TitledItem title={type === 0 ? "Original text" : "Regex pattern"}>
                                 <TextField
                                     value={type === 0 ? search : pattern}
                                     onChange={(event) =>
@@ -175,7 +175,7 @@ function BatchRenameDialog({
                                     helperText={error}
                                 />
                             </TitledItem>
-                            <TitledItem title="Replacement Text">
+                            <TitledItem title="Replacement text">
                                 <TextField
                                     value={type === 0 ? replacement : regexReplacement}
                                     onChange={(event) =>
@@ -186,7 +186,7 @@ function BatchRenameDialog({
                                 />
                             </TitledItem>
                             {type === 0 && (
-                                <TitledItem title="Max Replace (-1 for unlimited)">
+                                <TitledItem title="Max replace (-1 for unlimited)">
                                     <TextField
                                         type="number"
                                         value={maxReplace}
@@ -204,7 +204,7 @@ function BatchRenameDialog({
                                     <MenuItem value="after name">after name</MenuItem>
                                 </Select>
                             </TitledItem>
-                            <TitledItem title="Add Text">
+                            <TitledItem title="Add text">
                                 <TextField value={text} onChange={(event) => setText(event.target.value)} />
                             </TitledItem>
                         </>
@@ -221,7 +221,7 @@ function BatchRenameDialog({
                                         <MenuItem value="after">after</MenuItem>
                                     </Select>
                                 </TitledItem>
-                                <TitledItem title="Name Format" width="50%">
+                                <TitledItem title="Name format" width="50%">
                                     <Select
                                         value={format}
                                         onChange={(event) => {
@@ -229,11 +229,8 @@ function BatchRenameDialog({
                                             setStart(event.target.value === "Name and Counter" ? "001" : "1");
                                         }}
                                     >
-                                        {formatKeys.map((key) => (
-                                            <MenuItem key={key} value={key}>
-                                                {key}
-                                            </MenuItem>
-                                        ))}
+                                        <MenuItem value="Name and Index">Name and index</MenuItem>
+                                        <MenuItem value="Name and Counter">Name and counter</MenuItem>
                                     </Select>
                                 </TitledItem>
                             </Box>
@@ -242,7 +239,7 @@ function BatchRenameDialog({
                                     checked={useCustomText}
                                     onChange={(_, checked) => setUseCustomText(checked)}
                                 />
-                                <Typography sx={{ whiteSpace: "nowrap", mr: 3 }}>Custom Text:</Typography>
+                                <Typography sx={{ whiteSpace: "nowrap", mr: 3 }}>Custom text:</Typography>
                                 <TextField
                                     disabled={!useCustomText}
                                     value={customText}
@@ -250,7 +247,7 @@ function BatchRenameDialog({
                                     fullWidth
                                 />
                             </Box>
-                            <TitledItem title="Start Numbers at">
+                            <TitledItem title="Start numbers at">
                                 <TextField
                                     value={start}
                                     onChange={(event) => setStart(event.target.value)}
@@ -323,7 +320,7 @@ function BatchRenameDialog({
                                             />
                                         </TableCell>
                                         <TableCell align="center" className="no-wrap">
-                                            {index + 1}
+                                            <FileIndex position={index + 1} />
                                         </TableCell>
                                         <TableCell className="name">{name}</TableCell>
                                         <TableCell className="name">{renamed[index]}</TableCell>

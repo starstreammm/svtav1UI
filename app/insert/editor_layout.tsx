@@ -1,8 +1,9 @@
-import { Box, DialogContent, DialogTitle, Divider, Paper, Typography } from "@mui/material";
-import type { ReactNode } from "react";
+import { Box, DialogContent, DialogTitle, Paper, Typography } from "@mui/material";
+import { useContext, type ReactNode } from "react";
 import Dialog from "~/components/action_dialog";
 import { NobarOverflow } from "~/components/frame";
 import { islandGap } from "~/theme";
+import { RetryPanel } from "./editor_actions";
 
 export function EditorDialog({
     title,
@@ -13,6 +14,7 @@ export function EditorDialog({
     onClose?: () => void;
     children: ReactNode;
 }) {
+    if (useContext(RetryPanel)) return <>{children}</>;
     return (
         <Dialog
             open
@@ -39,12 +41,11 @@ export function EditorContent({
                 sx={{
                     display: "grid",
                     gridTemplateColumns: {
-                        xs: "1fr",
-                        md: layout === "video" ? "1.1fr 1.1fr 0.9fr" : "2fr 3fr",
+                        xs: "minmax(0, 1fr)",
+                        md: layout === "translation" ? "1fr 1.618fr" : "67fr 33fr",
                     },
                     gridTemplateRows: {
-                        xs: layout === "video" ? "auto auto fit-content(70dvh)" : undefined,
-                        md: layout === "photo" ? "auto minmax(0, 1fr)" : "minmax(0, 1fr)",
+                        md: layout === "translation" ? "minmax(0, 1fr)" : "auto minmax(10rem, 1fr)",
                     },
                     height: { md: "100%" },
                     gap: islandGap,
@@ -56,8 +57,9 @@ export function EditorContent({
                         overflow: "auto",
                         p: { xs: 2, lg: 3 },
                     },
-                    "& > .island:first-child": {
-                        gridRow: { md: layout === "photo" ? "span 2" : "auto" },
+                    "& > .media-files": {
+                        gridRow: { md: "1 / -1" },
+                        maxHeight: { xs: "65dvh", md: "none" },
                     },
                 }}
             >
@@ -76,22 +78,15 @@ export function EditorSettings({ children }: { children: ReactNode }) {
     );
 }
 
-export function IslandHeader({
-    title,
-    divider = false,
-    children,
-}: {
-    title: string;
-    divider?: boolean;
-    children?: ReactNode;
-}) {
+export function IslandHeader({ title, children }: { title: ReactNode; children?: ReactNode }) {
     return (
         <Box sx={{ flexShrink: 0, containerType: "inline-size" }}>
             <Box
                 sx={{
                     display: "flex",
                     alignItems: "center",
-                    height: 40,
+                    minHeight: 40,
+                    flexWrap: "wrap",
                     gap: 1,
                     "@container (width < 23rem)": { gap: 0.5 },
                 }}
@@ -110,7 +105,6 @@ export function IslandHeader({
                 </Typography>
                 {children}
             </Box>
-            {divider && <Divider sx={{ mt: 3 }} />}
         </Box>
     );
 }

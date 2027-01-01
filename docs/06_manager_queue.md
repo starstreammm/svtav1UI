@@ -2,7 +2,7 @@
 
 [Contents](00_app_overview.md) · [HTTP API](04_manager_http.md) · [Fleet](07_fleet_protocol.md)
 
-[queue.py](../manager/queue.py) serializes SQLite mutations on one asyncio event loop. Use **one manager per database**. A UID identifies the job across retries. A lease identifies just one assignment; progress, cancellation and staging must use the current lease.
+[queue.py](../manager/queue.py) serializes SQLite mutations on one asyncio event loop. Use **one manager per database**. A UID identifies the job across automatic retries. A lease identifies just one assignment; progress, cancellation and staging must use the current lease.
 
 ## State and storage
 
@@ -10,9 +10,11 @@ The [official manager images](../README.md#official-manager-images) mount privat
 
 [storage.py](../manager/storage.py) enables foreign keys on each connection. Initialization depends on the database contents:
 
-- **Empty database or debug session:** one `executescript` call starts the transaction, sets SQLite `user_version` to 9, creates the final tables, indexes and view, and seeds the UID counter at zero. Both waiting tables use the same `WAITING_FIELDS` column order for the `UNION ALL` view.
-- **Incompatible volume:** startup refuses other versioned queue files and populated databases without the v9 schema marker. No existing queue is imported, patched or overwritten.
-- **Populated v9:** no DDL, import, reseeding or schema repair. The manager clears heartbeat freshness and [Queue](../manager/queue.py) recovers interrupted leases. Existing files are never dropped to make startup work.
+- **Empty database or debug session:** one transaction creates the current schema, seeds the UID counter at zero and sets SQLite `user_version`. [manager/sql/](../manager/sql/) numbers files in creation order, one per table including its indexes, followed by the [waiting view](../manager/sql/10_waiting_view.sql). Keep the columns in [waiting_media](../manager/sql/05_waiting_media_table.sql) and [waiting_llm](../manager/sql/06_waiting_llm_table.sql) in the same order for `UNION ALL`.
+- **Current schema (v9):** no DDL or reseeding. The manager clears heartbeat freshness and [Queue](../manager/queue.py) recovers interrupted leases.
+- **Incompatible volume:** startup refuses other versioned queue files, schemas older than v9 and schemas newer than the manager supports.
+
+For each schema upgrade after v9, update the fresh schema files and `SCHEMA_FILES` as needed, increment `SCHEMA_VERSION` and add one patch file (for example, `09_to_10_patch.sql` for v9 → v10). Keep the filename `queue-v9.sqlite3` fixed. Python applies all required patches in version order and updates `user_version` in one transaction. Do not put transaction control or version updates in the SQL files.
 
 See [upgrades](13_deployment.md#pairing-and-persistent-state) before changing schema versions.
 
@@ -42,7 +44,7 @@ Combined submissions create two waiting rows atomically. Audio extraction and Wh
 
 The manager enqueues translation in the same transaction that records successful SRT publication. It uses the selected LLM worker or the default at enqueue time. `tran_inmediate` prioritizes the translation within its queue. Standalone translation also waits on any producer of its SRT. Video and translation retain the recognition UID as `parent_uid` through recovery.
 
-The WebUI groups stages by `parent_uid` or, for a root, its own UID within each state. While Whisper runs, a requested translation is read-only; the scheduler sees no translation job until publication. A translation stays in Waiting with queued media from the same group, then moves to Translations when it is the only waiting stage. Completed stages reunite by group ID. A linked retry requeues only the selected failed stage with its original UID.
+The WebUI groups stages by `parent_uid` or, for a root, its own UID within each state. While Whisper runs, a requested translation is read-only; the scheduler sees no translation job until publication. A translation stays in Waiting with queued media from the same group, then moves to Translations when it is the only waiting stage. Completed stages reunite by group ID. A manual retry creates a new root task with a fresh UID and retry budget. It removes only the corresponding failure in the same transaction.
 
 Workers and manager-side translations write `svt-<lease>-<index>.part<suffix>` siblings. These names keep the media extension but avoid the leading dot that can set a persistent hidden attribute on SMB. The file picker and batch probes exclude these temporary files. The manager rejects missing, empty or symlink targets, probes video/photo outputs and requires AV1. Only the manager publishes by same-directory replacement, reserving names first if overwrite is off. A photo batch is not one atomic filesystem transaction.
 
@@ -54,7 +56,11 @@ After deleting a source, the manager removes its immediate parent folder only if
 
 Claim moves a waiting row to running transactionally. Physical leases reserve their slot in the `checking` phase until [input checks](07_fleet_protocol.md#input-checks) succeed. The manager then resets the start time and releases the assignment. A lost reply reuses the stored assignment. Input check failures skip automatic retries. Media processing failures use the job's retry budget. Translation failures go directly to Failed; only missing cues are retried within the lease. Explicit cancellation moves work to Failed. Worker shutdown, virtual device deactivation, manager restart and lost contact return unfinished work to its queue with the same UID and retry count; a new lease uses fresh staging names. The manager removes old staging files and rejects stale reports. Worker cancellation terminates child processes, drops the temporary WAV directory and cleans stale targets.
 
-Instant pause suspends physical media processes on the next control reply. Local LLM jobs reject it; manager-side virtual translations instead cancel and requeue. Drain pause blocks new assignments but allows current jobs to finish or be canceled. Resume continues suspended work. A manually offline virtual device remains disabled until brought online. A remote stop ends the current background worker process without blocking a subsequent launch. An alarm blocks new assignments at its deadline without disconnecting the device. Maintenance clears the alarm and pauses the device when no running jobs remain. It preserves existing pause modes. See [HTTP controls](04_manager_http.md#devices).
+Instant pause suspends physical media processes on the next control reply. Local LLM jobs reject it; manager-side virtual translations instead cancel and requeue. Drain pause blocks new assignments but allows current jobs to finish or be canceled. Resume continues suspended work. A manually offline virtual device remains disabled until brought online. A remote stop ends the current worker process without blocking a subsequent launch. An alarm blocks new assignments at its deadline without disconnecting the device. Maintenance clears the alarm and pauses the device when no running jobs remain. It preserves existing pause modes. See [HTTP controls](04_manager_http.md#devices).
+
+**Safe close** applies a temporary drain to physical workers, virtual devices and the manager API. It blocks claims, returns unacknowledged assignments to Waiting and lets suspended media run to completion. It does not rewrite saved pause modes, alarms or manual offline flags. Idle virtual providers report `online: false` during the drain. Cancellation removes the drain and suspends any remaining work on previously instant-paused devices again.
+
+After a three-second cancellation window, each idle physical worker gets the existing [stop command](07_fleet_protocol.md#worker-controls) on heartbeat. Maintenance waits for offline heartbeats or the normal contact timeout, all running leases, input checks and background publication work before asking Uvicorn to exit. Waiting jobs, including new follow-up stages, remain queued for restart.
 
 The one-time local LLM pause is stored separately in `devices.llm_paused_until` and expires at its Unix cutoff. The daily window stays in device settings. Resuming during that window clears the one-time pause and records the window’s local start date in `devices.llm_skip`. The skip survives midnight and manager restarts but never matches the next window. Restoring the window or changing the schedule clears the skip.
 

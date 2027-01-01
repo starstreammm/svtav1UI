@@ -2,7 +2,7 @@
 
 [Contents](00_app_overview.md) · [Routes](02_app_routes.md) · [Submission API](04_manager_http.md#submission-and-editing) · [Payloads](05_manager_models.md)
 
-Under **Add task**, **Video** supports both encoding and subtitle recognition. A new task starts with defaults. A standalone retry seeds a new submission from `retry_task`; a linked retry sends the failed stage’s UID as `retry_uid` and leaves completed stages alone. A waiting edit sends the `edit_task` UID as `update`. `onClose` signals successful submission to the parent, while `onCancel` dismisses without that success action.
+Under **Add task**, **Video** supports both encoding and subtitle recognition. A new task starts with defaults. A retry seeds a new submission from `retry_task` and sends `retry_uid` to identify the failure to remove on success. A waiting edit sends the `edit_task` UID as `update`. `onClose` signals successful submission to the parent, while `onCancel` dismisses without that success action.
 
 | Editor | Submission unit | Destination |
 | --- | --- | --- |
@@ -14,13 +14,13 @@ Under **Add task**, **Video** supports both encoding and subtitle recognition. A
 
 ## Shared input flow
 
-[EditorDialog, EditorContent and EditorSettings](../app/insert/editor_layout.tsx) lay out the task editors. Video uses three columns. Photos place outputs above settings beside the input list. Translation uses input and settings columns. The islands stack on narrow screens. Photo and translation editors share the scrollable Settings island. [TaskEditor](../app/insert/task_editor.tsx) opens the matching editor for a waiting edit or failed retry.
+[EditorDialog, EditorContent and EditorSettings](../app/insert/editor_layout.tsx) lay out the task editors. Photos and video pair each input with its output in the left column (67%). The right column (33%) places the output folder and batch actions above settings. Translation splits Subtitles and Settings in the golden ratio, with Settings wider. The islands stack on narrow screens. [TaskEditor](../app/insert/task_editor.tsx) opens the matching editor for a waiting edit or failed retry.
 
-[EditorActions](../app/insert/editor_actions.tsx) renders Cancel and either Insert, Save or Retry, availability messages and the busy indicator. The same cancel handler controls the button and Escape. Video blocks dismissal during submission; photos and translation block it while saving an edit, and translation also blocks it during a linked retry. For new media tasks, `TaskSettingsStatus` shows loading or failure until [manager settings](02_app_routes.md#settings-helpers) are available.
+[EditorActions](../app/insert/editor_actions.tsx) renders Cancel, the submit action, availability messages and the busy indicator. [RetryDialog](../app/routes/failed/dialog.tsx) keeps each stage editor mounted in a tab and shares one **Retry** action. Cancel and Escape discard drafts without submitting. Both are disabled while the manager processes an edit or retry. For new media tasks, `TaskSettingsStatus` shows loading or failure until [manager settings](02_app_routes.md#settings-helpers) are available.
 
 [models.tsx](../app/insert/models.tsx) defines the editor-only data:
 
-- `VideoResponse` pairs probed `info` and suggested `args`. `VideoInsertConfig` holds priority, AV1 visibility, combining, subtitle-only mode, orientation and language defaults.
+- `VideoResponse` pairs probed `info` and suggested `args`. `VideoInsertConfig` holds priority, AV1 visibility, combining, subtitle-only mode and language defaults. Rotation belongs to each output's arguments.
 - `LLMResponse` pairs an SRT path with its source language.
 
 [file_paths.ts](../app/insert/file_paths.ts) defines `InputFile` as a video response, photo metadata or subtitle tuple. `inputPath(file)` extracts the path. `appendUniqueFiles(current, incoming)` preserves order and drops duplicates both against existing files and within the incoming set, returning the original array if unchanged. `findDuplicatePath(files)` returns the first repeated path or undefined. Comparisons use exact strings; the manager separately resolves filesystem paths.
@@ -33,7 +33,7 @@ Under **Add task**, **Video** supports both encoding and subtitle recognition. A
 | --- | --- |
 | `FileSelector` | Owns the expanded path, duplicate warning, sortable list and add controls. Locked video and translation edits prevent input changes. |
 | `FileSelectorTitle` | Shows the visible count, clear action and **+ Add** button for unlocked inputs. Photos offer **Show AVIF**. Video offers **Show AV1** and **Merge**, disabled for locked or subtitle-only input. |
-| `FileSelectorItem` | Drag an unlocked row to reorder it. Click a photo or video row to toggle metadata. Reordering maps visible positions back to the full input list. |
+| `FileSelectorItem` | Drag the numbered handle on a media island or an unlocked subtitle row to reorder it. Click the source name to toggle [file details](../app/insert/file_details.tsx). One grid shows unchanged values once and changes as `source → output`. Missing color metadata reads `N/A`. Reordering maps visible positions back to the full input list. |
 | `FileSelectorAddNew` | Opens the [path dialog](../app/components/path_dialog.tsx) at the manager’s last input directory. Handles progress and cancellation. |
 | `handleInsert(path, files?)` | Passes a single file as `[path]`. **Add all files** expands the visible names for subtitles or 1–29 media files and passes the folder for larger media batches. Disabled when there are no matching files. |
 
@@ -48,9 +48,9 @@ Under **Add task**, **Video** supports both encoding and subtitle recognition. A
 
 - **Transcode worker** (also in Photos) and **Whisper worker** default to **Automatic**. A choice pins only that stage. **LLM worker** preselects the default as in Translate. Per-file language overrides determine which pins apply. Combined submissions appear as one task with separately editable recognition and video stages.
 - **Show AV1** controls which clips participate in validation, merge compatibility, output naming and submission. Hidden clips stay in the editor until cleared or closed.
-- **Generate Subtitles Only** disables folder selection and renaming, hides AV1 warnings and uses the input path as the manager’s naming base. For example, English recognition of `film.part1.mkv` produces `film.part1.en.srt`. Edits and retries of a linked subtitle stage instead keep the combined task’s saved output base. Switching back restores the video output controls.
-- `onCommit()` reads output paths from the active output component. A waiting edit or merged job sends a single payload. After a partial batch failure, the editor keeps failed and hidden clips and removes successful submissions.
-- Nested `onEnd()` clears busy state, navigates new submissions to the dashboard or retries to failures, and calls the parent success handler. Edits stay on the waiting page.
+- **Generate subtitles only** disables folder selection and renaming, hides AV1 warnings and uses the input path as the manager’s naming base. For example, English recognition of `film.part1.mkv` produces `film.part1.en.srt`. Subtitle retries and edits of a linked subtitle stage keep the saved output base. Switching back restores the video output controls.
+- `onCommit()` reads output paths from refs keyed by input path. A waiting edit or merged job sends a single payload. After a partial batch failure, the editor keeps failed and hidden clips and removes successful submissions.
+- Nested `onEnd()` clears busy state and calls the parent success handler. New submissions navigate to the dashboard. Edits and retries stay on their current page.
 
 [video/function.tsx](../app/insert/video/function.tsx) provides these helpers. Request failures are reported and rethrown.
 
@@ -65,17 +65,16 @@ Under **Add task**, **Video** supports both encoding and subtitle recognition. A
 
 | Symbol | Responsibility |
 | --- | --- |
-| `SingleOutput` | Renders a separate output for each visible input, supports batch rename/reset, and exposes a getter returning input path → destination. AV1 rows are hidden unless allowed. |
-| `MultiOutput` | Uses one output item, shared arguments and summed duration. Its getter returns `{path}` or throws if the item is not ready. |
-| [`OutputTitle`](../app/insert/output_title.tsx) | Renders the output header and [folder picker](01_app_core.md#path-and-option-selectors) shared by video and photos. |
-| `OutputItem` | Shows a numbered output stem and the retained time range (`Full` if untrimmed). Click the stem to edit it; blur or Enter saves and Escape cancels. Submission combines the directory and stem with the existing extension or MP4 by default. |
+| `renderOutput` in the video editor | Renders one output per visible clip, or one shared output inside the Output island below the folder when merging. The merged item uses the first clip's path, shared arguments and summed duration. |
+| [`OutputIsland`](../app/insert/output_title.tsx) | Groups the shared output header, batch actions and [folder picker](01_app_core.md#path-and-option-selectors) for video and photos. |
+| `OutputItem` | Shows the output filename, encoding summary, retained time range and subtitle languages. Video inputs show duration, frame rate and dynamic range (SDR or HDR). Expanding a photo or video keeps the row intact and shows only additional details. Merged clips have no inline output, so their details include the shared output settings. Click the filename to edit its stem; blur or Enter saves and Escape cancels. Submission combines the directory and stem with the existing extension or MP4 by default. |
 | `OutputItemRef` | `name` and `setName(stem)` expose the editable stem; `reset()` restores the input stem and `get()` returns the full destination. |
 | [SettingItemFrame](../app/components/settings/frame.tsx) | Uses the compact layout to group each option label, description and control. |
 | `OutputEditDialog` | Drafts rotation, languages and trims. **Advanced** expands the bitrate and filter fields. Requires nonnegative integer trims leaving positive duration, nonnegative integer rates and nonblank pixel format and zscale. Returns updated args or null. |
 
-[video/settings.tsx](../app/insert/video/settings.tsx) · `SettingsPanel` scrolls independently of the inputs and outputs. **Settings** groups priority, output policy, rotation and retries. **Subtitles** expands when enabled. Selecting an original language reveals the Whisper worker and translation language; selecting a translation language reveals the LLM worker. **Transcode** starts collapsed and retains the worker and [encoder settings](../app/components/settings/transcode.tsx) when closed. Subtitle-only mode hides deletion, rotation, retry and the Transcode island.
+[video/settings.tsx](../app/insert/video/settings.tsx) · `SettingsPanel` scrolls independently of the inputs and outputs. **Settings** groups priority, output policy, rotation and retries. **Subtitles** expands when enabled. Selecting a default original language reveals the translation language selector. The Whisper and LLM worker selectors appear when the batch defaults or any active task requests recognition or translation, respectively. **Transcode** starts collapsed and retains the worker and [encoder settings](../app/components/settings/transcode.tsx) when closed. Subtitle-only mode hides deletion, rotation, retry and the Transcode island.
 
-The reset buttons restore only their own island's defaults, without saving to the manager. The parent-supplied `updateArgs` applies changes to merged arguments or to each clip. Changing or resetting the default rotation updates clips that still match the old default and preserves other rotations.
+The reset buttons restore only their own island's defaults, without saving to the manager. The parent-supplied `updateArgs` applies subtitle changes to merged arguments or to each clip. The shared [rotation dialog](../app/insert/rotate.tsx) edits visible photos or clips individually or in groups. **Unselect** clears the selection without changing rotations. With **Merge** on, an inline selector sets one rotation for the combined video. Resetting Settings clears rotations for the active outputs.
 
 ## Photos
 
@@ -86,7 +85,7 @@ The reset buttons restore only their own island's defaults, without saving to th
 | [image/index.tsx](../app/insert/image/index.tsx) · `ImageInsertTaskDialog` | Manages input photos, output directory, priority, batch encoding options, rename/reset and rotation dialogs. Uses existing task args when supplied or defaults from transcode settings. |
 | `onCommit()` | Blocks while adding files or when health, emptiness or duplicates prevent submission. Posts one batch with the optional edit UID and notifies the parent on success. |
 | `RenameActions` | Applies the preview to the batch in one state update. Only `output_name` changes. |
-| [image/rotate.tsx](../app/insert/image/rotate.tsx) · `RotateImageDialog` | Drafts rotation and selection per photo, shows mixed values for differing selections, supports group or individual changes and writes rotations back on confirmation. |
+| [rotate.tsx](../app/insert/rotate.tsx) · `RotateSetting` | Drafts rotation and selection per photo, shows mixed values for differing selections, supports group or individual changes and writes rotations back on confirmation. |
 
 ## Subtitle translation
 
@@ -100,7 +99,7 @@ The reset buttons restore only their own island's defaults, without saving to th
 
 - `getOriginalLanguage(path)`: reads a recognized code immediately before lowercase `.srt`, falling back to English.
 - `getOutputPath(path, destinationLanguage)`: removes the extension and, if present, the preceding dotted segment before appending the target suffix. For example, `film.en.srt` becomes `film.ja.srt`. It does not check whether the removed segment is a language code.
-- `submitTask(task, update?, retry_uid?)`: posts one SRT job to `/web/task/submit/llm`, passing the stage UID for an edit or linked retry.
+- `submitTask(task, update?, retry_uid?)`: posts one SRT job to `/web/task/submit/llm`, passing the stage UID for an edit or retry.
 
 ## Batch renaming
 
@@ -110,7 +109,7 @@ The reset buttons restore only their own island's defaults, without saving to th
 
 | Tool | Behavior |
 | --- | --- |
-| Replace Text | Replaces matching text, with an optional positive replacement limit. |
-| Regex Replace | Uses a global JavaScript regular expression, not Python path-rule syntax. Invalid expressions show an inline error and disable Rename. |
-| Add Text | Prepends or appends text to each selected name. |
+| Replace text | Replaces matching text, with an optional positive replacement limit. |
+| Regex replace | Uses a global JavaScript regular expression, not Python path-rule syntax. Invalid expressions show an inline error and disable Rename. |
+| Add text | Prepends or appends text to each selected name. |
 | Format | Combines a custom or original stem with an index or zero-padded counter before or after it. The start value must be finite and nonempty. Counter width follows the start string. |

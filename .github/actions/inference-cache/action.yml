@@ -1,0 +1,54 @@
+name: Look up an inference plugin archive
+description: Match the native build and release jobs by tracked inputs, regardless of checkout OS.
+inputs:
+    backend:
+        description: Plugin source directory name
+        required: true
+    platform:
+        description: Release platform name
+        required: true
+    force:
+        description: Skip lookup for a manual rebuild
+        default: "false"
+outputs:
+    archive:
+        description: Unversioned release archive
+        value: ${{ steps.inputs.outputs.archive }}
+    prefix:
+        description: Cache prefix for these build inputs
+        value: ${{ steps.inputs.outputs.prefix }}
+    matched-key:
+        description: Newest matching cache key, if available
+        value: ${{ steps.lookup.outputs.cache-matched-key }}
+runs:
+    using: composite
+    steps:
+        - id: inputs
+          shell: bash
+          env:
+              BACKEND: ${{ inputs.backend }}
+              PLATFORM: ${{ inputs.platform }}
+          run: |
+              # A gzip fallback on the release Mac would be invisible to the Linux cache reader.
+              if [[ "$RUNNER_OS" == macOS ]] && ! command -v zstd >/dev/null; then
+                  echo "::error::Install zstd on the macOS runner to share plugin caches with Linux."
+                  exit 1
+              fi
+              # Git tree IDs include filenames and modes, not local CRLF conversions or build output.
+              paths=("inference/$BACKEND" inference/build.sh inference/svt.h
+                  ".github/workflows/build-$BACKEND.yml" .github/actions/inference-cache)
+              if [[ "$BACKEND" == mlx ]]; then
+                  paths+=(inference/download-mlx-metallib.sh)
+              fi
+              digest=$(git ls-tree HEAD -- "${paths[@]}" | git hash-object --stdin)
+              echo "archive=inference-${BACKEND}_$PLATFORM.tar.gz" >> "$GITHUB_OUTPUT"
+              echo "prefix=inference-$BACKEND-$PLATFORM-$digest-" >> "$GITHUB_OUTPUT"
+        - id: lookup
+          if: inputs.force != 'true'
+          uses: actions/cache/restore@v6
+          with:
+              path: ${{ steps.inputs.outputs.archive }}
+              key: ${{ steps.inputs.outputs.prefix }}latest
+              restore-keys: ${{ steps.inputs.outputs.prefix }}
+              enableCrossOsArchive: true
+              lookup-only: true

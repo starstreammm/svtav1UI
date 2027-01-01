@@ -63,7 +63,7 @@ function DeviceActions({ device, onSettings }: { device: FleetDevice; onSettings
     const close = () => setDialog(null);
     const base = "devices/" + device.id;
     const blocked = device.virtual && device.offline;
-    const canStop = !device.virtual && device.online && device.background;
+    const canStop = !device.virtual && device.online && device.can_stop;
     const canLoad = !device.virtual && Object.keys(device.inventory.plugins).length > 0;
     const powerPath = base + (device.virtual ? "/offline?offline=true" : "/stop");
     return (
@@ -87,7 +87,7 @@ function DeviceActions({ device, onSettings }: { device: FleetDevice; onSettings
                         <ListItemIcon>
                             <Power color={blocked ? "inherit" : "warning"} fontSize="small" />
                         </ListItemIcon>
-                        {blocked ? "Bring online" : device.virtual ? "Offline" : "Stop worker"}
+                        {blocked ? "Bring online" : "Offline"}
                     </MenuItem>
                 )}
                 <MenuItem onClick={onSettings}>
@@ -112,15 +112,17 @@ function DeviceActions({ device, onSettings }: { device: FleetDevice; onSettings
                         {dialog === "power"
                             ? device.virtual
                                 ? "Take this virtual device offline and return unfinished tasks to the queue?"
-                                : `Stop ${deviceName(device)}?`
+                                : `Take ${deviceName(device)} offline?`
                             : device.virtual
                               ? "Delete this virtual device and its saved API key?"
                               : "Delete this worker and revoke its certificate?"}
                     </DialogTitle>
                     {dialog === "power" && !device.virtual && (
                         <DialogContent>
-                            Unfinished tasks will return to the queue. To reconnect, start the worker again on
-                            that device.
+                            The worker will exit and unfinished tasks will return to Waiting. Pairing and
+                            settings will be kept. To reconnect, run{" "}
+                            <code>{device.background ? "svt-worker run -d" : "svt-worker run"}</code> on that
+                            device.
                         </DialogContent>
                     )}
                     <DialogActions>
@@ -142,7 +144,7 @@ function DeviceActions({ device, onSettings }: { device: FleetDevice; onSettings
                                 )
                             }
                         >
-                            {dialog === "delete" ? "Delete" : device.virtual ? "Take offline" : "Stop worker"}
+                            {dialog === "delete" ? "Delete" : "Take offline"}
                         </Button>
                     </DialogActions>
                 </ActionDialog>
@@ -573,6 +575,10 @@ function PairingDialog({
     );
 }
 
+function DeviceTime({ seconds }: { seconds: number }) {
+    return <span className="numeric">{new Date(seconds * 1000).toLocaleString()}</span>;
+}
+
 export default function Devices() {
     const pair = useMutation({
         mutationFn: () => api.post("devices/pair").json<Invitation>(),
@@ -652,10 +658,10 @@ export default function Devices() {
                             <Typography variant="h6" noWrap sx={{ fontWeight: 650 }}>
                                 {deviceName(device)}
                             </Typography>
-                            {!device.virtual && device.setup_pending ? (
-                                <Chip size="small" color="warning" label="Setup required" />
-                            ) : !device.online ? (
+                            {!device.online ? (
                                 <Chip size="small" color="warning" label="Offline" />
+                            ) : !device.virtual && device.setup_pending ? (
+                                <Chip size="small" color="warning" label="Setup required" />
                             ) : !device.paused &&
                               device.deadline !== null &&
                               device.deadline <= Date.now() / 1000 ? (
@@ -692,20 +698,26 @@ export default function Devices() {
                                 <Abilities device={device} />
                                 {device.llm_load_blocked && (
                                     <Typography variant="body2" color="warning.main">
-                                        {device.llm_paused_until
-                                            ? "LLM loads paused until " +
-                                              new Date(device.llm_paused_until * 1000).toLocaleString()
-                                            : "LLM busy time · No new model loads"}
+                                        {device.llm_paused_until ? (
+                                            <>
+                                                LLM loads paused until{" "}
+                                                <DeviceTime seconds={device.llm_paused_until} />
+                                            </>
+                                        ) : (
+                                            "LLM busy time · No new model loads"
+                                        )}
                                     </Typography>
                                 )}
                                 <Typography variant="body2" color="text.secondary">
                                     Last contact:{" "}
-                                    {device.last_contact
-                                        ? new Date(device.last_contact * 1000).toLocaleString()
-                                        : "Never"}
+                                    {device.last_contact ? (
+                                        <DeviceTime seconds={device.last_contact} />
+                                    ) : (
+                                        "Never"
+                                    )}
                                     <br />
                                     Certificate {device.expired ? "expired" : "expires"}:{" "}
-                                    {new Date(device.expires * 1000).toLocaleString()}
+                                    <DeviceTime seconds={device.expires} />
                                 </Typography>
                             </>
                         )}

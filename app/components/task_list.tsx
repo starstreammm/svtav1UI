@@ -29,11 +29,12 @@ import { useState, type ReactNode, type Ref } from "react";
 import { autoHideScrollbar } from "./frame";
 import IconMenu from "./icon_menu";
 import TaskArrow from "./task_arrow";
-import { PhotoSummary, TaskFields, type TaskField } from "./task_info";
+import { CountTitle, PhotoSummary, TaskFields, type TaskField } from "./task_info";
 import Dialog from "./action_dialog";
 import { NoContent } from "./no_content";
+import { useTaskDate } from "~/hooks/task_time";
 import { Language } from "~/models/const";
-import { duration, eta } from "~/models/duration";
+import { duration, eta, sumConsumed } from "~/models/duration";
 import type { ApiRunning } from "~/models/running";
 import { stages, type ApiWaiting, type TaskGroup } from "~/models/waiting";
 import TaskDetails from "./task_details";
@@ -128,10 +129,13 @@ export function TaskList<T extends Task>({
     const visible = selected.length
         ? tasks?.filter((task) => taskTypes(task).some((kind) => selected.includes(kind)))
         : tasks;
-    const count = selected.length ? `${visible?.length} / ${tasks?.length}` : tasks?.length;
+    const count = selected.length && tasks ? `${visible?.length} / ${tasks.length}` : tasks?.length;
     return (
         <Stack sx={{ height: "100%", gap: islandGap }}>
-            <SettingTitleFrame title={!tasks ? title : `${title} · ${count}`} summary={summary}>
+            <SettingTitleFrame
+                title={count === undefined ? title : <CountTitle title={title} count={count} />}
+                summary={summary}
+            >
                 {(filterable || controls) && (
                     <Stack direction="row" sx={{ alignItems: "center", gap: 1, flexWrap: "wrap" }}>
                         {filterable && <TaskFilter selected={selected} onChange={setSelected} />}
@@ -168,17 +172,17 @@ const timeFormat = new Intl.DateTimeFormat(undefined, {
     hourCycle: "h23",
 });
 
-function TaskTime({ value, label }: { value: string | null; label: string }) {
-    if (!value)
+function TaskTime({ value, label }: { value: string | number | null; label: string }) {
+    const date = useTaskDate(value);
+    if (!date)
         return (
             <span title="Finish time unavailable" aria-label="Finish time unavailable">
                 —
             </span>
         );
-    const date = new Date(value);
     const full = label + ": " + dateFormat.format(date) + " " + timeFormat.format(date);
     return (
-        <time dateTime={value} title={full} aria-label={full}>
+        <time dateTime={date.toISOString()} title={full} aria-label={full}>
             <small>{dateFormat.format(date)}</small>
             {timeFormat.format(date)}
         </time>
@@ -197,6 +201,32 @@ function FilePath({ path, folder = false }: { path: string; folder?: boolean }) 
 
 function queueNumber(position: number) {
     return "No." + String(position).padStart(3, "0");
+}
+
+function rowTiming(parts: Task[]) {
+    let latest: string | number | null = null;
+    let partial = false;
+    const consumed: string[] = [];
+    for (const part of parts) {
+        let finish: string | number | null;
+        if ("estimated_finish" in part) {
+            finish = part.estimated_finish;
+            // A placed Whisper job can have an audio ETA but no recognition ETA.
+            // Its requested translation gets a separate forecast only after publication.
+            const missingPhase = part.type === "whisper" && part.device && !finish;
+            if (part.type === "whisper_llm" || missingPhase || (parts.length > 1 && !finish)) {
+                partial = true;
+                finish ??= part.earliest_finish ?? part.eta;
+            }
+        } else if ("finished_time" in part) {
+            finish = part.finished_time;
+            consumed.push(part.total_consumed);
+        } else {
+            finish = part.time;
+        }
+        if (finish && (!latest || finish > latest)) latest = finish;
+    }
+    return { latest, partial, consumed };
 }
 
 export function TaskRow({
@@ -222,14 +252,7 @@ export function TaskRow({
     const parts = stages<Task>(task);
     const inputs = task.display.inputs;
     const outputs = parts.flatMap((part) => part.display.outputs);
-    const times = parts.map((part) =>
-        "estimated_finish" in part
-            ? part.estimated_finish
-            : "finished_time" in part
-              ? part.finished_time
-              : part.time,
-    );
-    const timestamp = times.includes(null) ? null : (times.sort().at(-1) ?? null);
+    const { latest, partial, consumed } = rowTiming(parts);
     const deleteLabel = completed
         ? "Delete from history"
         : parts.some((part) => "pending" in part && part.pending)
@@ -266,7 +289,7 @@ export function TaskRow({
                     {waiting ? (
                         <strong>{position !== undefined && queueNumber(position)}</strong>
                     ) : (
-                        <TaskTime label={completed ? "Finished" : "Failed"} value={timestamp} />
+                        <TaskTime label={completed ? "Finished" : "Failed"} value={latest} />
                     )}
                 </div>
                 {!translating && (
@@ -296,9 +319,7 @@ export function TaskRow({
                 </div>
                 {translating && <strong className="task-language">{Language[task.args.original]}</strong>}
                 <div className="task-transfer">
-                    {completed && parts.length === 1 && (
-                        <span title="Time consumed">{task.total_consumed}</span>
-                    )}
+                    {completed && <span title="Time consumed">{sumConsumed(consumed)}</span>}
                     <TaskArrow state={waiting ? "waiting" : completed ? "completed" : "failed"} />
                 </div>
                 <div className="task-output">
@@ -322,8 +343,13 @@ export function TaskRow({
                     <div className="task-finish">
                         {task.pending ? (
                             "Awaiting subtitles"
+                        ) : partial && latest ? (
+                            <>
+                                <small>Not earlier than</small>
+                                <TaskTime value={latest} label="Not earlier than" />
+                            </>
                         ) : (
-                            <TaskTime value={timestamp} label="Estimated finish" />
+                            <TaskTime value={latest} label="Estimated finish" />
                         )}
                     </div>
                 )}
@@ -395,6 +421,9 @@ export function TaskDialog({
     const waiting = "estimated_finish" in task;
     const completed = "finished_time" in task;
     const running = "phase" in task;
+    const finish = useTaskDate(
+        running ? null : waiting ? task.estimated_finish : completed ? task.finished_time : task.time,
+    );
     const facts: TaskField[] = [
         [waiting ? "Planned worker" : "Worker", task.worker_name ?? "Unassigned"],
         [
@@ -405,10 +434,9 @@ export function TaskDialog({
     if (running) {
         facts.push(["Elapsed", duration(task.elapsed)], ["Remaining", eta(task.eta)]);
     } else {
-        const finish = waiting ? task.estimated_finish : completed ? task.finished_time : task.time;
         facts.push([
             waiting ? "Estimated finish" : completed ? "Finished" : "Failed",
-            finish ? new Date(finish).toLocaleString() : "—",
+            finish ? finish.toLocaleString() : "—",
         ]);
     }
     if (completed) facts.push(["Time spent", task.total_consumed]);
@@ -490,7 +518,9 @@ export function TaskDialog({
                                     overflowWrap: "anywhere",
                                 }}
                             >
-                                <strong>Attempt {i + 1}</strong>
+                                <strong>
+                                    Attempt <span className="numeric">{i + 1}</span>
+                                </strong>
                                 <div>{message}</div>
                             </Alert>
                         ))}

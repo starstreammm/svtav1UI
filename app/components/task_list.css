@@ -46,6 +46,15 @@
     border-top: 1px solid var(--mui-palette-divider);
 }
 
+.task-row[data-dnd-dragging] {
+    grid-template-columns: var(--task-drag-columns);
+    column-gap: inherit;
+}
+
+.task-row[data-dnd-dragging]:first-child + [data-dnd-placeholder] {
+    border-top: 0;
+}
+
 .task-open {
     grid-column: 1 / -2;
     display: grid;
@@ -80,7 +89,8 @@
 }
 
 .task-start,
-.task-row time small {
+.task-row time small,
+.task-finish small {
     display: block;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -184,7 +194,7 @@
     .task-open {
         grid-column: 1 / -1;
         grid-row: 1;
-        grid-template-rows: 2.75rem auto auto;
+        grid-template-rows: minmax(2.75rem, auto) auto auto;
         row-gap: 0.625rem;
         padding-block: 0.5rem 1.25rem;
     }

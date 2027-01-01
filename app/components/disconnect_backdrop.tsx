@@ -1,6 +1,6 @@
 import { Backdrop, Typography } from "@mui/material";
 
-export default function DisconnectBackdrop({ open }: { open: boolean }) {
+export default function DisconnectBackdrop({ open, closing }: { open: boolean; closing?: boolean }) {
     return (
         <Backdrop
             open={open}
@@ -15,7 +15,9 @@ export default function DisconnectBackdrop({ open }: { open: boolean }) {
             role="alert"
         >
             <Typography variant="h3">
-                Manager unavailable. Retrying automatically…
+                {closing
+                    ? "Manager disconnected after safe close was requested."
+                    : "Manager unavailable. Retrying automatically…"}
             </Typography>
         </Backdrop>
     );

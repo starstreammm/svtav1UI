@@ -23,7 +23,7 @@ export function OutputPolicy({
             />
             {!subtitleOnly && (
                 <SettingSwitch
-                    title="Delete Source File"
+                    title="Delete source file"
                     desc="After successful processing, delete the source file and its immediate folder if empty."
                     checked={settings.delete_source}
                     onChange={(delete_source) => onChange({ ...settings, delete_source })}
@@ -36,6 +36,7 @@ export function OutputPolicy({
 export function RetrySetting({ settings, onChange, editor }: SettingsProps & { editor?: "photo" | "video" }) {
     return (
         <SettingSlider
+            stacked={editor === "video"}
             title="Retry"
             desc={
                 editor
@@ -46,9 +47,6 @@ export function RetrySetting({ settings, onChange, editor }: SettingsProps & { e
             onChange={(retry) => onChange({ ...settings, retry })}
             min={0}
             max={8}
-            field={false}
-            maxWidth={editor === "video" ? 188 : undefined}
-            reserveSpace={!editor}
         />
     );
 }
@@ -57,13 +55,12 @@ export function BitrateSetting({ settings, onChange, stacked }: SettingsProps & 
     return (
         <SettingSlider
             stacked={stacked}
-            title="Max Bitrate Per Second (Mbps)"
+            title="Max bitrate per second (Mbps)"
             value={settings.max_bitrate_mb}
             onChange={(max_bitrate_mb) => onChange({ ...settings, max_bitrate_mb })}
             min={0.1}
             max={338}
             step={0.1}
-            maxWidth={stacked ? "calc(100% - 91px)" : undefined}
         />
     );
 }
@@ -77,7 +74,6 @@ const videoSliders = [
 ] as const;
 
 export function VideoSettings({ settings, onChange, editor = false }: SettingsProps & { editor?: boolean }) {
-    const width = editor ? "calc(100% - 91px)" : undefined;
     return (
         <>
             <SettingSlider
@@ -87,9 +83,6 @@ export function VideoSettings({ settings, onChange, editor = false }: SettingsPr
                 onChange={(preset) => onChange({ ...settings, preset })}
                 min={0}
                 max={12}
-                field={false}
-                reserveSpace={!editor}
-                maxWidth={width}
             />
             {!editor && <BitrateSetting settings={settings} onChange={onChange} />}
             <SettingSlider
@@ -100,7 +93,6 @@ export function VideoSettings({ settings, onChange, editor = false }: SettingsPr
                 onChange={(value) => onChange({ ...settings, keyint: `${value}s` })}
                 min={1}
                 max={60}
-                maxWidth={width}
             />
             {videoSliders.map(
                 ([key, max, title, desc]) =>
@@ -114,7 +106,6 @@ export function VideoSettings({ settings, onChange, editor = false }: SettingsPr
                             onChange={(value) => onChange({ ...settings, [key]: value })}
                             min={0}
                             max={max}
-                            maxWidth={width}
                         />
                     ),
             )}

@@ -1,6 +1,25 @@
 import { Button, DialogActions, DialogTitle, Typography } from "@mui/material";
-import type { ReactNode } from "react";
+import {
+    createContext,
+    useContext,
+    useImperativeHandle,
+    useLayoutEffect,
+    type ReactNode,
+    type Ref,
+} from "react";
 import Dialog from "~/components/action_dialog";
+
+export interface EditorStatus {
+    busy: boolean;
+    canSubmit: boolean;
+    lock: string | null;
+}
+
+// Each tab keeps its own editor state, but shares the group's submit button.
+export const RetryPanel = createContext<{
+    commit: Ref<() => void>;
+    setStatus: (status: EditorStatus) => void;
+} | null>(null);
 
 export function TaskSettingsStatus({ isError, onCancel }: { isError: boolean; onCancel: () => void }) {
     return (
@@ -14,24 +33,26 @@ export function TaskSettingsStatus({ isError, onCancel }: { isError: boolean; on
 }
 
 export default function EditorActions({
-    editing,
-    retrying,
+    action,
     busy,
     canSubmit,
     lock,
     onCancel,
     onCommit,
     children,
-}: {
-    editing: boolean;
-    retrying?: boolean;
-    busy: boolean;
-    canSubmit: boolean;
-    lock: string | null;
+}: EditorStatus & {
+    action: "Save" | "Retry" | "Insert";
     onCancel?: () => void;
     onCommit: () => void;
     children?: ReactNode;
 }) {
+    const panel = useContext(RetryPanel);
+    useImperativeHandle(panel?.commit, () => onCommit, [onCommit]);
+    useLayoutEffect(() => {
+        panel?.setStatus({ busy, canSubmit, lock });
+    }, [panel, busy, canSubmit, lock]);
+    if (panel) return null;
+
     return (
         <DialogActions sx={{ pb: 3, pr: 3, gap: 1 }}>
             {children}
@@ -51,7 +72,7 @@ export default function EditorActions({
                 loading={busy}
                 loadingPosition="end"
             >
-                {editing ? "Save" : retrying ? "Retry" : "Insert"}
+                {action}
             </Button>
         </DialogActions>
     );

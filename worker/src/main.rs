@@ -451,6 +451,7 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
             "reports": reports,
             "input_check": checking.as_ref().and_then(|check| check.result.borrow().clone()),
             "background": detached,
+            "can_stop": true,
             "offline": withdrawn,
         });
         if let Some((kind, report)) = result {
@@ -526,7 +527,7 @@ async fn run(mut auth: Credentials, mut paired: bool, detached: bool) -> Result<
                 continue;
             }
         };
-        if detached && reply.stop {
+        if reply.stop {
             break;
         }
         last_contact = Instant::now();

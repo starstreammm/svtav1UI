@@ -11,24 +11,30 @@ import Pause from "@mui/icons-material/PauseRounded";
 import Play from "@mui/icons-material/PlayArrowRounded";
 import IconMenu from "~/components/icon_menu";
 import { type Device, type FleetDevice, gib, useFleetAction } from "~/hooks/fleet";
+import { useHealthQuery } from "~/hooks/health";
 
 export function PauseButton({ device, onPauseLLM }: { device: FleetDevice; onPauseLLM?: () => void }) {
     const action = useFleetAction();
+    const closing = useHealthQuery(false).data?.closing;
     const hover = useMediaQuery("(hover: hover) and (pointer: fine)");
     const change = (mode: "instant" | "drain") => {
         action.mutate({
             path: `devices/${device.id}/pause?paused=${!device.paused}&mode=${mode}`,
         });
     };
-    if (device.paused) {
+    if (device.paused || closing) {
         const setup = !device.virtual && device.setup_pending;
-        const label = setup ? "Save initial settings to resume" : "Resume";
+        const label = closing
+            ? "Safe close in progress"
+            : setup
+              ? "Save initial settings to resume"
+              : "Resume";
         return (
             <Tooltip title={label}>
                 <span>
                     <IconButton
                         aria-label={label}
-                        disabled={setup || action.isPending}
+                        disabled={closing || setup || action.isPending}
                         onClick={() => change("drain")}
                     >
                         <Play />
@@ -82,7 +88,9 @@ export function Load({ device }: { device: Device }) {
                         <Typography variant="body2" color="text.secondary">
                             {label}
                         </Typography>
-                        <Typography variant="body2">{display}</Typography>
+                        <Typography variant="body2" className="numeric">
+                            {display}
+                        </Typography>
                     </Stack>
                     <LinearProgress
                         aria-label={String(label)}

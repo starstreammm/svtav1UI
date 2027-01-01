@@ -9,13 +9,12 @@ import {
     Typography,
 } from "@mui/material";
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import PrefixRules from "~/components/prefix_rules";
 import { managerLogLevels, type SystemSettings } from "~/models/settings";
 import { api } from "~/hooks/api";
 import { pushError } from "~/components/error_popout";
-import { UI_VERSION } from "~/models/const";
 import { SettingItemFrame, SettingSection, SettingsStatus, SettingTitleFrame } from "~/components/settings/frame";
 import { islandGap } from "~/theme";
 import { OutputPolicy, RetrySetting } from "~/components/settings/transcode";
@@ -31,11 +30,6 @@ export default function SystemSettingPage() {
     const [prefixes, setPrefixes] = useState<Pick<SystemSettings, "prefix_mode" | "hidden_prefixes"> | null>(
         null,
     );
-    const version = useQuery({
-        queryKey: ["settings/version"],
-        queryFn: () => api.get("settings/version").json<string>(),
-        retry: false,
-    });
     const client = useQueryClient();
     const recheck = useMutation({
         mutationFn: () => api.post("health/recheck"),
@@ -133,16 +127,6 @@ export default function SystemSettingPage() {
                 <FormHelperText id="scroll-top-help">
                     Scroll to the top of Waiting or Translations when you move a task into first place.
                 </FormHelperText>
-                <SettingItemFrame title="API Version">
-                    <Typography variant="body1">
-                        {version.isError ? "Unavailable" : version.data ?? "Loading…"}
-                    </Typography>
-                </SettingItemFrame>
-                <SettingItemFrame title="WebUI Version">
-                    <Typography variant="body1">
-                        {UI_VERSION}
-                    </Typography>
-                </SettingItemFrame>
             </SettingSection>
             <SettingSection title="Hide folder prefixes">
                 <Stack spacing={2} sx={{ mt: 1 }}>

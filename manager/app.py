@@ -3,7 +3,6 @@ import json
 import os
 import shutil
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic, time
 from typing import Literal
@@ -39,7 +38,7 @@ from .path import (
 )
 from .probe import multivideo_args, probe_batch, probe_task
 from .queue import SETUP_PENDING, Queue, input_paths, outputs, sources, translation_task
-from .scheduler import placements, remaining, stage, stage_estimate, task_id
+from .scheduler import duration, placements, remaining, stage, stage_estimate, task_id
 from .storage import waiting_table
 
 
@@ -48,9 +47,18 @@ def report_loop_failure(task):
         log.error("%s stopped unexpectedly", task.get_name(), exc_info=error)
 
 
+async def maintain_queue():
+    # Maintenance returns only after a safe close has drained the entire fleet.
+    await queue.maintain()
+    log.info("All workers offline; exiting manager")
+    app.state.safe_closed = True
+    app.state.server.should_exit = True
+
+
 @asynccontextmanager
 async def lifespan(app):
     global queue, fleet
+    app.state.safe_closed = False
     queue = Queue(debug=getattr(app.state, "debug", False))
     fleet = Fleet(queue)
     tasks = []
@@ -62,7 +70,7 @@ async def lifespan(app):
             seed(queue)
             queue.refresh()
         else:
-            tasks.append(asyncio.create_task(queue.maintain(), name="Queue maintenance"))
+            tasks.append(asyncio.create_task(maintain_queue(), name="Queue maintenance"))
             tasks.append(
                 asyncio.create_task(queue.estimator.train(queue.refresh), name="ETA training")
             )
@@ -129,6 +137,12 @@ async def health():
     translation = None if workers else "No LLM worker connected."
     return {
         "status": "ok",
+        "closing": queue.closing,
+        "manual_stop": [
+            pool[d["id"]]["name"]
+            for d in devices
+            if not d["virtual"] and d["online"] and not d["can_stop"]
+        ],
         "active": sorted(active),
         "media_workers": [
             dict(
@@ -154,14 +168,23 @@ async def health():
     }
 
 
+@api.put("/shutdown")
+async def safe_close():
+    if queue.debug or not hasattr(app.state, "server"):
+        raise HTTPException(409, "Safe close requires the standard manager outside preview mode.")
+    queue.set_closing(True)
+
+
+@api.delete("/shutdown")
+async def cancel_close():
+    if app.state.safe_closed:
+        raise HTTPException(409, "The manager is already exiting.")
+    queue.set_closing(False)
+
+
 @api.post("/health/recheck")
 async def recheck():
     queue.recheck.update(d["id"] for d in queue.devices())
-
-
-@api.get("/settings/version")
-async def version():
-    return VERSION
 
 
 @api.get("/settings/system")
@@ -442,6 +465,8 @@ async def confirm(device: str):
 
 @api.post("/devices/{device}/pause")
 async def pause(device: str, paused: bool, mode: Literal["instant", "drain"] = "drain"):
+    if queue.closing:
+        raise HTTPException(409, "Cancel safe close before changing pause state.")
     if queue.db.execute(
         "SELECT 1 FROM devices WHERE id=? AND paused=?", (device, SETUP_PENDING)
     ).fetchone():
@@ -489,8 +514,8 @@ async def pause_llm(
 
 @api.post("/devices/{device}/stop")
 async def stop_worker(device: str):
-    if not online_worker(device)["background"]:
-        raise HTTPException(409, "Only workers started with -d can be stopped remotely")
+    if not online_worker(device)["can_stop"]:
+        raise HTTPException(409, "This worker does not support remote shutdown")
     try:
         stopped = await fleet.stop_worker(device)
     except asyncio.TimeoutError as error:
@@ -546,7 +571,7 @@ async def revoke(device: str):
         queue.db.execute("DELETE FROM settings WHERE name=?", (f"path:model:{device}",))
     queue.recheck.discard(device)
     queue.llm_batches.pop(device, None)
-    queue.detached.discard(device)
+    queue.stoppable.pop(device, None)
     queue.refresh()
     log.info("Removed worker %s", device)
 
@@ -570,9 +595,12 @@ async def dashboard():
     waiting_rows = queue.db.execute("SELECT uid,parent_uid,type FROM waiting").fetchall()
     running_rows = queue.rows("running")
     media, translations = waiting_group_ids(waiting_rows, running_rows)
-    failed_count = queue.db.execute(
-        "SELECT COUNT(DISTINCT COALESCE(parent_uid,uid)) FROM jobs WHERE state='failed'"
-    ).fetchone()[0]
+    history_counts = dict(
+        queue.db.execute(
+            """SELECT state, COUNT(DISTINCT COALESCE(parent_uid,uid))
+               FROM jobs WHERE state IN ('completed','failed') GROUP BY state"""
+        )
+    )
     running = []
     for row in running_rows:
         task = json.loads(row["payload"])
@@ -612,7 +640,8 @@ async def dashboard():
         waiting=len(waiting_rows),
         waiting_groups=len(media),
         waiting_llm=len(translations),
-        failed=failed_count,
+        completed=history_counts.get("completed", 0),
+        failed=history_counts.get("failed", 0),
     )
 
 
@@ -689,7 +718,9 @@ async def submit(
             kind not in task.type or pin not in pool or kind not in pool[pin]["kinds"]
         ):
             raise ValueError(f"Choose a configured {label} worker for an enabled stage")
-    if not task.input or not all(f.path.is_file() for f in task.input):
+    # Preview retries use fictional paths and are never dispatched.
+    preview_retry = queue.debug and retry_uid is not None
+    if not task.input or (not preview_retry and not all(f.path.is_file() for f in task.input)):
         raise ValueError("Missing input files")
     for item in task.input:
         item.path = item.path.resolve()
@@ -711,9 +742,9 @@ async def submit(
             paths.append(task.output.with_suffix(f".{task.args.tran}.srt"))
     if len(set(paths)) != len(paths) or set(paths).intersection(sources(payload)):
         raise ValueError("Output paths must be unique and different from the inputs")
-    if any(not p.parent.is_dir() for p in paths):
+    if not preview_retry and any(not p.parent.is_dir() for p in paths):
         raise ValueError("Output directory does not exist")
-    if not task.settings.overwrite and any(p.exists() for p in paths):
+    if not preview_retry and not task.settings.overwrite and any(p.exists() for p in paths):
         raise ValueError("An output already exists and overwrite is disabled")
     return queue.submit(payload, priority, update, retry_uid=retry_uid)
 
@@ -722,7 +753,8 @@ async def submit(
 async def submit_llm(task: LLMTaskInfo, update: int | None = None, retry_uid: int | None = None):
     validate_llm_worker(task.worker_id, queue.translator)
     task.input, task.output = task.input.resolve(), task.output.resolve()
-    if not task.input.is_file() or not task.output.parent.is_dir():
+    preview_retry = queue.debug and retry_uid is not None
+    if not preview_retry and (not task.input.is_file() or not task.output.parent.is_dir()):
         raise ValueError("Missing input file or output directory")
     if task.input == task.output or any(
         p.suffix.lower() != ".srt" for p in [task.input, task.output]
@@ -732,7 +764,7 @@ async def submit_llm(task: LLMTaskInfo, update: int | None = None, retry_uid: in
         raise ValueError("Choose a different target language")
     if task.overwrite is None:
         task.overwrite = queue.transcode.overwrite
-    if not task.overwrite and task.output.exists():
+    if not preview_retry and not task.overwrite and task.output.exists():
         raise ValueError("Subtitle output already exists and overwrite is disabled")
     return queue.submit(task.model_dump(mode="json"), update=update, retry_uid=retry_uid)
 
@@ -805,17 +837,18 @@ def waiting_views(llm, grouped=False):
     running = queue.rows("running")
     pool = queue.pool()
     forecast = {}
-    for row, device, plan, _, finish in placements(
+    for row, device, plan, start, finish in placements(
         pool, rows, running, queue.rows("failed"), queue.llm_batches
     ):
+        seconds = start + duration(plan)
         forecast[row["uid"]] = dict(
             device=device,
             worker_name=pool[device]["name"],
             planned_eta=stage_estimate(plan),
-            estimated_finish=datetime.fromtimestamp(finish, timezone.utc).isoformat()
-            if finish
-            else None,
+            estimated_finish=seconds if finish is not None else None,
         )
+        if grouped and finish is None:
+            forecast[row["uid"]]["earliest_finish"] = seconds
     unavailable = dict(device=None, worker_name=None, planned_eta=None, estimated_finish=None)
     if not grouped:
         return [
@@ -931,6 +964,23 @@ async def failed(grouped: bool = False):
                 queue.system.display_path(str(outputs("whisper", task)[0]))
             ]
     return group_views(tasks)
+
+
+@api.post("/task/failed/retry")
+async def retry_failed(uid: int):
+    row = queue.db.execute(
+        "SELECT payload FROM jobs WHERE uid=? AND state='failed'", (uid,)
+    ).fetchone()
+    if not row:
+        raise HTTPException(409, "Task is no longer failed")
+    task = json.loads(row["payload"])
+    if queue.debug:
+        # Preview jobs use fictional paths and are never dispatched.
+        return queue.submit(task, retry_uid=uid)
+    if task["type"] == "llm":
+        return await submit_llm(LLMTaskInfo.model_validate(task), retry_uid=uid)
+    model = ImageTaskInfo if task["type"] == "photo" else VideoTaskInfo
+    return await submit(model.model_validate(task), retry_uid=uid)
 
 
 @api.get("/task/completed")

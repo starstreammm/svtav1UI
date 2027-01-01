@@ -18,7 +18,6 @@ export interface VideoInsertConfig {
     multi_in_one: boolean;
     only_subtitle: boolean;
 
-    rotate: number | null;
     subtitle: LanguageKey | null | undefined;
     tran: LanguageKey | null;
     tran_inmediate: boolean;

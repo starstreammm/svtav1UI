@@ -1,0 +1,92 @@
+name: Build llama.cpp inference plugins
+
+on:
+    push:
+        branches: [main]
+        paths:
+            - inference/llama/**
+            - inference/build.sh
+            - inference/svt.h
+            - .github/workflows/build-llama.yml
+            - .github/actions/inference-cache/**
+    workflow_dispatch:
+        inputs:
+            platform:
+                description: Worker platform to rebuild
+                type: choice
+                options: [all, linux-amd64, linux-arm64, macos-arm64, windows-amd64]
+                default: all
+            revision:
+                description: Build missing caches for this commit, or leave blank to force a rebuild
+                type: string
+
+permissions:
+    contents: read
+
+jobs:
+    build:
+        strategy:
+            fail-fast: false
+            matrix:
+                platform: >-
+                    ${{ (!inputs.platform || inputs.platform == 'all')
+                        && fromJSON('["linux-amd64","linux-arm64","macos-arm64","windows-amd64"]')
+                        || fromJSON(format('["{0}"]', inputs.platform)) }}
+        runs-on: >-
+            ${{ matrix.platform == 'macos-arm64' && fromJSON('["self-hosted","macOS","ARM64"]')
+                || matrix.platform == 'windows-amd64' && 'windows-latest'
+                || matrix.platform == 'linux-arm64' && 'ubuntu-26.04-arm'
+                || 'ubuntu-latest' }}
+        # A tag can request the same build while the push job is still running.
+        concurrency: llama-${{ matrix.platform }}-${{ inputs.revision || github.sha }}
+        defaults:
+            run:
+                shell: bash
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  ref: ${{ inputs.revision || github.sha }}
+                  persist-credentials: false
+            - uses: ./.github/actions/inference-cache
+              id: cache
+              with:
+                  backend: llama
+                  platform: ${{ matrix.platform }}
+                  force: ${{ github.event_name == 'workflow_dispatch' && !inputs.revision }}
+            - uses: dtolnay/rust-toolchain@stable
+              if: ${{ !steps.cache.outputs.matched-key }}
+            - name: Install Linux libclang
+              if: runner.os == 'Linux' && !steps.cache.outputs.matched-key
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y libclang-dev
+            - name: Locate Windows libclang
+              if: runner.os == 'Windows' && !steps.cache.outputs.matched-key
+              run: echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+            - name: Build and package the llama.cpp plugin
+              if: ${{ !steps.cache.outputs.matched-key }}
+              env:
+                  ARCHIVE: ${{ steps.cache.outputs.archive }}
+              run: |
+                  sh inference/build.sh llama
+                  case "$RUNNER_OS" in
+                      Linux) library=libsvt_llama.so ;;
+                      macOS) library=libsvt_llama.dylib ;;
+                      Windows) library=svt_llama.dll ;;
+                  esac
+                  tar -czf "$ARCHIVE" -C inference/plugins "$library"
+            - uses: actions/cache/save@v6
+              if: ${{ !steps.cache.outputs.matched-key }}
+              with:
+                  path: &archive ${{ steps.cache.outputs.archive }}
+                  key: &key ${{ steps.cache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+                  enableCrossOsArchive: true
+            - name: Confirm the new cache is available
+              if: ${{ !steps.cache.outputs.matched-key }}
+              uses: actions/cache/restore@v6
+              with:
+                  path: *archive
+                  key: *key
+                  enableCrossOsArchive: true
+                  lookup-only: true
+                  fail-on-cache-miss: true

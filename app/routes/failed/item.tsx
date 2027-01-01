@@ -5,8 +5,7 @@ import StageAction from "~/components/stage_action";
 import { stageLabel, TaskRow } from "~/components/task_list";
 import type { ApiFailed } from "~/models/failed";
 import { stages, type TaskGroup } from "~/models/waiting";
-import TaskEditor from "~/insert/task_editor";
-import { ErrorDetailsDialog } from "./dialog";
+import { ErrorDetailsDialog, RetryDialog } from "./dialog";
 
 export default function FailedItem({
     task,
@@ -20,17 +19,8 @@ export default function FailedItem({
     refresh: () => void;
 }) {
     const [error, setError] = useState(false);
-    const [insert, setInsert] = useState<ApiFailed | null>(null);
+    const [insert, setInsert] = useState<ApiFailed[]>([]);
     const parts = stages<ApiFailed>(task);
-
-    const retry = {
-        onCancel: () => setInsert(null),
-        onClose: () => {
-            setInsert(null);
-            if (insert?.linked) refresh();
-            else onDelete();
-        },
-    };
 
     return (
         <>
@@ -46,7 +36,16 @@ export default function FailedItem({
                     )}
                 />
             )}
-            {insert && <TaskEditor task={insert} {...retry} />}
+            {insert.length > 0 && (
+                <RetryDialog
+                    parts={insert}
+                    onCancel={() => setInsert([])}
+                    onSubmitted={(uid) => {
+                        setInsert((current) => current.filter((part) => part.uid !== uid));
+                        refresh();
+                    }}
+                />
+            )}
             <TaskRow
                 task={task}
                 onDelete={onDelete}
@@ -57,7 +56,13 @@ export default function FailedItem({
                                 <InfoOutlineRoundedIcon />
                             </IconButton>
                         </Tooltip>
-                        <StageAction action="Retry" parts={parts} lock={lock} onSelect={setInsert} />
+                        <StageAction
+                            action="Retry"
+                            parts={parts}
+                            lock={lock}
+                            onSelect={(part) => setInsert([part])}
+                            onRetryAll={setInsert}
+                        />
                     </>
                 }
             />

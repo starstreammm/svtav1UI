@@ -1,73 +1,34 @@
-"""Fresh queue schema. UIDs are global across both queues and all attempts."""
+"""Queue schema initialization and upgrades. UIDs are global across both queues."""
 
 import sqlite3
+from pathlib import Path
 
 from .const import DATA_PATH
 
+SQL_PATH = Path(__file__).with_name("sql")
+BASE_VERSION = 9  # The database filename stays fixed across in-place upgrades.
 SCHEMA_VERSION = 9
+SCHEMA_FILES = (
+    "00_devices_table.sql",
+    "01_virtual_devices_table.sql",
+    "02_device_auth_table.sql",
+    "03_settings_table.sql",
+    "04_sequence_table.sql",
+    "05_waiting_media_table.sql",
+    "06_waiting_llm_table.sql",
+    "07_jobs_table.sql",
+    "08_model_history_table.sql",
+    "09_eta_models_table.sql",
+    "10_waiting_view.sql",
+)
 
-# The waiting view relies on identical column order in both queues.
-WAITING_FIELDS = """
-        uid INTEGER PRIMARY KEY, type TEXT NOT NULL,
-        payload TEXT NOT NULL, sort REAL NOT NULL, priority INTEGER NOT NULL,
-        retry INTEGER NOT NULL DEFAULT 0, errors TEXT NOT NULL DEFAULT '[]',
-        eta REAL, estimates TEXT, parent_uid INTEGER
-"""
 
-SCHEMA = f"""
-    BEGIN;
-    PRAGMA user_version = {SCHEMA_VERSION};
-    CREATE TABLE devices(
-        id TEXT PRIMARY KEY NOT NULL, config TEXT NOT NULL, inventory TEXT NOT NULL,
-        paused INTEGER NOT NULL, deadline REAL, llm_paused_until INTEGER, llm_skip TEXT,
-        seen REAL NOT NULL DEFAULT 0, cpu REAL NOT NULL DEFAULT 0, memory INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE TABLE virtual_devices(
-        id TEXT PRIMARY KEY NOT NULL, alias TEXT NOT NULL, base_url TEXT NOT NULL,
-        api_key TEXT NOT NULL, model TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0,
-        offline INTEGER NOT NULL DEFAULT 0, deadline REAL
-    );
-    CREATE TABLE device_auth(
-        device TEXT PRIMARY KEY NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
-        serial TEXT, pending TEXT, contact INTEGER NOT NULL, expires INTEGER NOT NULL,
-        requested INTEGER NOT NULL DEFAULT 0, approved_until INTEGER NOT NULL DEFAULT 0, presence TEXT
-    );
-    CREATE TABLE settings(name TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
-    CREATE TABLE sequence(value INTEGER NOT NULL);
-    INSERT INTO sequence VALUES(0);
-    CREATE TABLE waiting_media({WAITING_FIELDS},
-        CHECK(type IN ('video','photo','whisper','whisper_llm'))
-    );
-    CREATE TABLE waiting_llm({WAITING_FIELDS}, CHECK(type='llm'));
-    CREATE VIEW waiting AS
-        SELECT * FROM waiting_media UNION ALL SELECT * FROM waiting_llm;
-    CREATE TABLE jobs(
-        uid INTEGER PRIMARY KEY, type TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL,
-        sort REAL NOT NULL, priority INTEGER NOT NULL,
-        state TEXT NOT NULL DEFAULT 'running' CHECK(state IN ('running','failed','completed')),
-        device TEXT NOT NULL, worker_name TEXT NOT NULL, lease TEXT UNIQUE, started REAL,
-        progress REAL NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT '',
-        retry INTEGER NOT NULL, errors TEXT NOT NULL, finished TEXT, result TEXT, parallel INTEGER,
-        phase TEXT NOT NULL, eta REAL, estimate TEXT NOT NULL, paused_at REAL, assignment TEXT,
-        parent_uid INTEGER, dispatch_eta REAL
-    );
-    CREATE INDEX job_state ON jobs(state,device);
-    CREATE INDEX job_history ON jobs(state,finished DESC,uid DESC);
-    CREATE TABLE model_history(
-        family TEXT NOT NULL, provider TEXT NOT NULL, device TEXT NOT NULL,
-        features TEXT NOT NULL, seconds REAL NOT NULL, units REAL NOT NULL
-    );
-    CREATE INDEX samples ON model_history(family,provider);
-    CREATE TABLE eta_models(
-        family TEXT NOT NULL, provider TEXT NOT NULL, count INTEGER NOT NULL, model BLOB NOT NULL,
-        PRIMARY KEY(family,provider)
-    );
-    COMMIT;
-"""
+def _schema_sql(name):
+    return (SQL_PATH / name).read_text(encoding="utf-8")
 
 
 def database(*, debug=False):
-    path = DATA_PATH / f"queue-v{SCHEMA_VERSION}.sqlite3"
+    path = DATA_PATH / f"queue-v{BASE_VERSION}.sqlite3"
     try:
         databases = [p for p in DATA_PATH.iterdir() if p.match("queue-v*.sqlite3")]
     except FileNotFoundError:
@@ -88,9 +49,18 @@ def database(*, debug=False):
         version = db.execute("PRAGMA user_version").fetchone()[0]
         empty = db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None
         if empty and version == 0:
-            db.executescript(SCHEMA)
-        elif empty or version != SCHEMA_VERSION:
+            scripts = [_schema_sql(name) for name in SCHEMA_FILES]
+            scripts.append("INSERT INTO sequence VALUES(0);")
+        elif empty or not BASE_VERSION <= version <= SCHEMA_VERSION:
             raise ValueError(f"Incompatible schema in {path}. Start with a new manager volume.")
+        else:
+            scripts = [
+                _schema_sql(f"{v:02d}_to_{v + 1:02d}_patch.sql") for v in range(version, SCHEMA_VERSION)
+            ]
+        if scripts:
+            db.executescript(
+                "\n".join(["BEGIN;", *scripts, f"PRAGMA user_version = {SCHEMA_VERSION};", "COMMIT;"])
+            )
     except Exception:
         db.close()
         raise

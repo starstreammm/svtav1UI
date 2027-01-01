@@ -16,208 +16,42 @@ import {
 } from "@mui/material";
 import ExpandLessRoundedIcon from "@mui/icons-material/ExpandLessRounded";
 import ExpandMoreRoundedIcon from "@mui/icons-material/ExpandMoreRounded";
-import AssignmentRoundedIcon from "@mui/icons-material/AssignmentRounded";
+import TuneRoundedIcon from "@mui/icons-material/TuneRounded";
+import EditRoundedIcon from "@mui/icons-material/EditRounded";
 
-import {
-    useState,
-    useRef,
-    useImperativeHandle,
-    type Dispatch,
-    type SetStateAction,
-    type ForwardedRef,
-} from "react";
+import { useState, useImperativeHandle, type ForwardedRef } from "react";
 
-import type { TranscodeSettings } from "~/models/settings";
-import type { VideoTaskInfo, VideoTranscodeArgs } from "~/models/task";
+import type { VideoTranscodeArgs } from "~/models/task";
 import type { VideoResponse } from "../models";
 import { Rotate, Language } from "~/models/const";
 import { useFunctionHealth } from "~/hooks/health";
-import { TaskInfoItemBase } from "~/components/task_info";
 import { SettingItemFrame, SettingSwitch } from "~/components/settings/frame";
-import { NobarOverflow } from "~/components/frame";
 import { RotateSelector, LanguageSelector } from "~/components/select";
-import { defaultStem, RenameActions } from "../rename";
-import OutputTitle, { type OutputDirectory } from "../output_title";
+import { defaultStem } from "../rename";
+import { formatTimestamp, videoRates } from "../media";
 
-export function SingleOutput({
-    directory,
-    files,
-    setFiles,
-    settings,
-    onlySubtitle,
-    retryTask,
-    ref,
-}: {
-    retryTask?: VideoTaskInfo;
-    files: VideoResponse[];
-    setFiles: Dispatch<SetStateAction<VideoResponse[]>>;
-    settings: TranscodeSettings;
-    onlySubtitle: boolean;
-    directory: OutputDirectory;
-    ref: ForwardedRef<() => Record<string, string>>;
-}) {
-    const outputRefs = useRef<Record<string, OutputItemRef | null>>({});
-
-    useImperativeHandle(ref, () => () => {
-        let result: Record<string, string> = {};
-        for (const [input, ref] of Object.entries(outputRefs.current)) {
-            if (ref) {
-                const path = ref.get();
-                result[input] = path;
-            }
-        }
-        return result;
-    });
-
-    return (
-        <Box
-            sx={{
-                display: "flex",
-                height: "100%",
-                flexDirection: "column",
-                gap: 1,
-            }}
-        >
-            <OutputTitle directory={onlySubtitle ? null : directory} divider>
-                <RenameActions
-                    getNames={() =>
-                        files.map(({ info }) => {
-                            const item = outputRefs.current[info.path];
-                            if (!item)
-                                throw new Error(
-                                    `Output for ${info.path} is not ready.`,
-                                );
-                            return item.name;
-                        })
-                    }
-                    onRename={(names) =>
-                        names.forEach((name, index) => {
-                            outputRefs.current[files[index].info.path]?.setName(
-                                name,
-                            );
-                        })
-                    }
-                    onReset={() =>
-                        Object.values(outputRefs.current).forEach((item) =>
-                            item?.reset(),
-                        )
-                    }
-                />
-            </OutputTitle>
-            <NobarOverflow gap={1}>
-                {files.map((file, index) => (
-                    <OutputItem
-                        key={file.info.path}
-                        index={index}
-                        file={file}
-                        duration={file.info.duration}
-                        setArgs={(args) =>
-                            setFiles((prev) =>
-                                prev.map((item) =>
-                                    item.info === file.info
-                                        ? { info: item.info, args }
-                                        : item,
-                                ),
-                            )
-                        }
-                        retryOutput={
-                            retryTask?.input.length === 1 &&
-                            retryTask.input[0].path === file.info.path
-                                ? retryTask.output
-                                : undefined
-                        }
-                        settings={settings}
-                        output={directory.value}
-                        onlySubtitle={onlySubtitle}
-                        ref={(ref) => {
-                            outputRefs.current[file.info.path] = ref;
-                        }}
-                    />
-                ))}
-            </NobarOverflow>
-        </Box>
-    );
-}
-
-export function MultiOutput({
-    directory,
-    files,
-    args,
-    setArgs,
-    settings,
-    onlySubtitle,
-    retryOutput,
-    ref,
-}: {
-    retryOutput?: string;
-    onlySubtitle: boolean;
-    files: VideoResponse[];
-    args: VideoTranscodeArgs;
-    setArgs: (args: VideoTranscodeArgs) => void;
-    settings: TranscodeSettings;
-    directory: OutputDirectory;
-    ref: ForwardedRef<() => Record<string, string>>;
-}) {
-    const outputRef = useRef<OutputItemRef>(null);
-
-    useImperativeHandle(ref, () => () => {
-        if (outputRef.current) return { path: outputRef.current.get() };
-        else throw new Error("Output path is not set.");
-    });
-
-    return (
-        <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
-            <OutputTitle directory={onlySubtitle ? null : directory} divider />
-            <OutputItem
-                index={0}
-                file={{ info: files[0].info, args: args }}
-                duration={files.reduce(
-                    (total, file) => total + file.info.duration,
-                    0,
-                )}
-                setArgs={setArgs}
-                settings={settings}
-                output={directory.value}
-                onlySubtitle={onlySubtitle}
-                retryOutput={retryOutput}
-                ref={outputRef}
-            />
-        </Box>
-    );
-}
-
-interface OutputItemRef {
+export interface OutputItemRef {
     name: string;
     setName: (name: string) => void;
     reset: () => void;
     get: () => string;
 }
 
-function formatTimestamp(seconds: number) {
-    const hours = Math.floor(seconds / 3600);
-    const minutes = Math.floor(seconds / 60) % 60;
-    return [hours, minutes, Math.floor(seconds) % 60]
-        .map((part) => String(part).padStart(2, "0"))
-        .join(":");
-}
-
-function OutputItem({
-    index,
+export function OutputItem({
     file,
     duration,
     setArgs,
-    settings,
+    maxBitrate,
     output,
     onlySubtitle,
     retryOutput,
     ref,
 }: {
     retryOutput?: string;
-    index: number;
     file: VideoResponse;
     duration: number;
     setArgs: (args: VideoTranscodeArgs) => void;
-    settings: TranscodeSettings;
+    maxBitrate: number;
     output: string;
     onlySubtitle: boolean;
     ref: ForwardedRef<OutputItemRef>;
@@ -228,12 +62,10 @@ function OutputItem({
     const extension = retryOutput?.match(/\.mp4$/i)?.[0] ?? ".mp4";
     const initialOutput = retryOutput ?? file.info.path;
     const initialStem = defaultStem(initialOutput);
-    const [name, setName] = useState(initialStem);
+    const [customName, setName] = useState<string>();
+    const name = customName ?? initialStem;
     const outputStem = `${output}${output && !output.endsWith("/") ? "/" : ""}${name}`;
-    const subtitleFolder = initialOutput.slice(
-        0,
-        initialOutput.lastIndexOf("/") + 1,
-    );
+    const subtitleFolder = initialOutput.slice(0, initialOutput.lastIndexOf("/") + 1);
     const subtitleName = file.args.subtitle
         ? `${initialStem}.${file.args.subtitle}.srt`
         : `${initialStem}.srt`;
@@ -246,32 +78,21 @@ function OutputItem({
         get: () => (onlySubtitle ? initialOutput : `${outputStem}${extension}`),
     }));
 
+    const { args } = file;
+    const rates = videoRates(args, maxBitrate);
+    const range =
+        args.trim_start === 0 && args.trim_end === 0
+            ? "Full duration"
+            : `${formatTimestamp(args.trim_start)} – ${formatTimestamp(duration - args.trim_end)}`;
+    const subtitles = args.subtitle
+        ? Language[args.subtitle] + (args.tran ? ` → ${Language[args.tran]}` : "")
+        : "No subtitles";
+
     return (
-        <Box
-            sx={{
-                display: "flex",
-                flexDirection: "column",
-                gap: 1,
-            }}
-        >
-            {index > 0 && <Divider sx={{ mt: 1 }} />}
-            <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                <Typography
-                    sx={{
-                        fontWeight: "bold",
-                        color: "primary.main",
-                        whiteSpace: "nowrap",
-                        fontVariantNumeric: "tabular-nums",
-                    }}
-                >
-                    File {String(index + 1).padStart(3, "0")}
-                </Typography>
+        <>
+            <Box sx={{ flex: 1, minWidth: 0 }}>
                 {onlySubtitle ? (
-                    <Typography
-                        noWrap
-                        title={subtitleFolder + subtitleName}
-                        sx={{ fontWeight: 600 }}
-                    >
+                    <Typography noWrap title={subtitleFolder + subtitleName} sx={{ fontWeight: 600 }}>
                         {subtitleName}
                     </Typography>
                 ) : editingName ? (
@@ -279,7 +100,7 @@ function OutputItem({
                         autoFocus
                         variant="standard"
                         defaultValue={name}
-                        sx={{ flex: 1, minWidth: 0 }}
+                        fullWidth
                         onFocus={(event) => event.target.select()}
                         onBlur={(event) => {
                             const stem = event.target.value
@@ -292,9 +113,7 @@ function OutputItem({
                         slotProps={{
                             htmlInput: {
                                 "aria-label": "Output name",
-                                onKeyDown: (
-                                    event: React.KeyboardEvent<HTMLInputElement>,
-                                ) => {
+                                onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => {
                                     if (event.nativeEvent.isComposing) return;
                                     if (event.key === "Enter") {
                                         event.preventDefault();
@@ -310,104 +129,49 @@ function OutputItem({
                 ) : (
                     <ButtonBase
                         aria-label={`Edit output name: ${name}`}
-                        title={name}
+                        title={outputStem + extension}
                         onClick={() => setEditingName(true)}
                         sx={{
                             minWidth: 0,
                             cursor: "text",
-                            "&.Mui-focusVisible": {
-                                outline: "2px solid",
-                                outlineColor: "primary.main",
-                            },
+                            maxWidth: "100%",
+                            gap: 1.5,
+                            "&:hover": { textDecoration: "underline" },
                         }}
                     >
-                        <Typography
-                            component="span"
-                            noWrap
-                            sx={{ fontWeight: 600 }}
-                        >
+                        <Typography component="span" noWrap sx={{ fontWeight: 600 }}>
                             {name}
+                            {extension}
                         </Typography>
+                        <EditRoundedIcon sx={{ fontSize: 15, color: "text.secondary" }} />
                     </ButtonBase>
                 )}
-                <Tooltip title="Edit Task">
-                    <IconButton
-                        sx={{ ml: "auto" }}
-                        onClick={() => setEdit(true)}
-                    >
-                        <AssignmentRoundedIcon />
-                    </IconButton>
-                </Tooltip>
-                {edit && (
-                    <OutputEditDialog
-                        defaultArgs={file.args}
-                        duration={duration}
-                        onClose={(newArgs) => {
-                            setEdit(false);
-                            if (newArgs !== null) setArgs(newArgs);
-                        }}
-                    />
+                {!onlySubtitle && (
+                    <Typography variant="body2" color="text.secondary" className="numeric">
+                        Video {rates.video} · Audio {rates.audio}
+                    </Typography>
                 )}
+                <Typography variant="body2" color="text.secondary">
+                    {!onlySubtitle && args.rotate !== null && `${Rotate[args.rotate]} · `}
+                    <span className="numeric">{range}</span> · {subtitles}
+                </Typography>
             </Box>
-            {!onlySubtitle && (
-                <>
-                    <TaskInfoItemBase
-                        content={[
-                            [
-                                "Bitrate",
-                                `Video ${Math.min(file.args.video_br / 1_000_000, settings.max_bitrate_mb).toFixed(2)} Mbps · Audio ${(file.args.audio_br / 1000).toFixed(2)} kbps`,
-                            ],
-                            [
-                                "Rotate",
-                                typeof file.args.rotate === "number"
-                                    ? Rotate[file.args.rotate]
-                                    : "N/A",
-                            ],
-                        ]}
-                    />
-                    <div title="High dynamic range">
-                        <TaskInfoItemBase
-                            content={[
-                                [
-                                    "HDR",
-                                    ["yuv420", "yuv420p"].includes(
-                                        file.args.pix_fmt,
-                                    )
-                                        ? "False"
-                                        : "True",
-                                ],
-                            ]}
-                        />
-                    </div>
-                </>
-            )}
-            <TaskInfoItemBase
-                content={[
-                    [
-                        "Time Range",
-                        file.args.trim_start === 0 && file.args.trim_end === 0
-                            ? "Full"
-                            : `${formatTimestamp(file.args.trim_start)} - ${formatTimestamp(duration - file.args.trim_end)}`,
-                    ],
-                    [
-                        "Subtitle",
-                        file.args.subtitle
-                            ? Language[file.args.subtitle]
-                            : "None",
-                    ],
-                ]}
-            />
-            {file.args.subtitle && (
-                <TaskInfoItemBase
-                    content={[
-                        [
-                            "Translate",
-                            file.args.tran ? Language[file.args.tran] : "None",
-                        ],
-                    ]}
+            <Tooltip title="Edit task">
+                <IconButton aria-label={`Edit task: ${initialStem}`} onClick={() => setEdit(true)}>
+                    <TuneRoundedIcon />
+                </IconButton>
+            </Tooltip>
+            {edit && (
+                <OutputEditDialog
+                    defaultArgs={file.args}
+                    duration={duration}
+                    onClose={(newArgs) => {
+                        setEdit(false);
+                        if (newArgs !== null) setArgs(newArgs);
+                    }}
                 />
             )}
-        </Box>
+        </>
     );
 }
 
@@ -452,7 +216,7 @@ function OutputEditDialog({
         <Dialog fullWidth open onClose={() => onClose(null)}>
             <DialogTitle>
                 <Typography variant="h6" sx={{ fontWeight: "bold" }}>
-                    Edit Task
+                    Edit task
                 </Typography>
             </DialogTitle>
             <DialogContent>
@@ -474,7 +238,7 @@ function OutputEditDialog({
                     </SettingItemFrame>
                     <SettingItemFrame
                         layout="compact"
-                        title="Time Range"
+                        title="Time range"
                         desc="Seconds to remove from the start and end of the input video."
                     >
                         <Box
@@ -549,7 +313,7 @@ function OutputEditDialog({
                     </SettingItemFrame>
                     <SettingItemFrame
                         layout="compact"
-                        title="Translate Subtitle"
+                        title="Translate subtitle"
                         desc="Translate the generated subtitle to another language."
                     >
                         <LanguageSelector
@@ -641,7 +405,7 @@ function OutputEditDialog({
                                 )}
                             </Box>
                             <TextField
-                                label="Pixel Format"
+                                label="Pixel format"
                                 size="small"
                                 value={args.pix_fmt}
                                 error={!args.pix_fmt.trim()}
@@ -653,7 +417,7 @@ function OutputEditDialog({
                                 }
                             />
                             <TextField
-                                label="SAR Fix"
+                                label="SAR fix"
                                 size="small"
                                 value={args.sar_fix}
                                 onChange={(event) =>

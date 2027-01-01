@@ -9,6 +9,8 @@ docker/**
 !manager/
 manager/**
 !manager/*.py
+!manager/sql/
+!manager/sql/*.sql
 !build/
 build/**
 !build/client/

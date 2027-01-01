@@ -63,7 +63,8 @@ export default function LiveDialogue({ task, onClose }: { task: ApiRunning; onCl
             </DialogTitle>
             <DialogContent>
                 <Typography variant="body2" color="text.secondary" sx={{ mb: 2, overflowWrap: "anywhere" }}>
-                    #{task.uid} · {task.worker_name} · {task.inputs[0].split("/").pop()}
+                    <span className="numeric">#{task.uid}</span> · {task.worker_name} ·{" "}
+                    {task.inputs[0].split("/").pop()}
                     {data?.buffered && " · Latest complete reply (provider does not stream)"}
                 </Typography>
                 {isError ? (

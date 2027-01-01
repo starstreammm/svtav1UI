@@ -4,7 +4,9 @@
 
 ## How to read an ETA
 
-[The Python manager](../manager/eta.py) owns feature extraction, fitting, calibration, inference and progress smoothing. Workers report measurements, not predictions. The WebUI formats durations and converts UTC timestamps to local time. The waiting API field `eta` is **processing time**, not a promised wall-clock completion time: it excludes queueing, verification and publication. It uses the smallest eligible estimate (configured workers if none are online). Combined submissions have separate video and recognition forecasts. Translation is estimated separately when its SRT becomes available. The waiting list instead shows `estimated_finish`: the finish of the current UID under the same provisional placements used for dispatch, including remaining work and other queued jobs on that lane. The manager forecasts both queues together and does not store a stale assignment. A blocked dependency, unavailable worker, missing phase estimate or unknown lane release can leave this timestamp null. Checks, publication and future child UIDs are not part of this forecast. The dashboard shows remaining time for the current lease, including pending recognition during audio extraction. Zero means unknown and displays as a dash.
+[The Python manager](../manager/eta.py) owns feature extraction, fitting, calibration, inference and progress smoothing. Workers report measurements, not predictions. The waiting API field `eta` is **processing time**, not a promised wall-clock completion time: it excludes queueing, verification and publication. It uses the smallest eligible estimate (configured workers if none are online). Combined submissions have separate video and recognition forecasts. Translation is estimated separately when its SRT becomes available.
+
+The waiting API returns `estimated_finish` as seconds until the current UID finishes under the same provisional placements used for dispatch, including remaining work and queued jobs on that lane. The WebUI adds this interval to the browser clock every second to display a local finish date and time. The manager forecasts both queues together and does not store a stale assignment. A blocked dependency, unavailable worker, missing phase estimate or unknown lane release can leave this interval null. Checks, publication and future child UIDs are not part of this forecast. The dashboard shows remaining time for the current lease, including pending recognition during audio extraction. Zero means unknown and displays as a dash.
 
 ## History and training arguments
 
@@ -30,7 +32,21 @@ Each family needs **30 successful observations**. For photos, 30 timed images fr
 
 For each non-LLM family, use Normal–Normal updating on worker log residuals. With prior offset N(0, 0.25) and unit observation variance, the posterior mean is `sum(log(seconds / units) − prediction) / (4 + n)`. A worker with no samples gets zero correction. A successful observation updates the worker calibration between global fits.
 
-Video and audio use FFmpeg output time divided by trimmed duration; Whisper uses its progress percentage. For photos, the worker reports completed file count as a percentage and active time through that same file boundary. The manager uses the sum of predicted seconds for completed images divided by the predicted task total as the EMA progress fraction. With no estimate it uses the file count fraction instead. For increasing progress, measure Δfraction / Δactive_seconds; initialize with the first sample, then use EMA α = 0.30. Remaining seconds = (1 − fraction) / smoothed rate. Until progress advances, use the modeled fraction remaining. Reset at phase/lease boundaries. Translation uses the global estimate minus elapsed time only.
+For **FFmpeg video encoding and audio extraction**, progress `p(t)` is output time divided by trimmed duration. The manager starts at `(0, 0)` and samples only when both progress and active phase time advance. Paused time is excluded. It measures the rate over the last 13 active seconds, interpolating progress linearly between samples at the window boundary. During startup it uses the shorter available interval.
+
+```text
+w = min(13, t)
+window_rate = (p(t) − p(t − w)) / w
+α = 1 − exp(−Δt / 33)
+rate = previous_rate + α × (window_rate − previous_rate)
+remaining_seconds = (1 − p(t)) / rate
+```
+
+The first measured window rate initializes the EMA. After that, Δt is the active time since the previous accepted sample, so the 33-second time constant does not depend on heartbeat frequency. Audio extraction adds the predicted Whisper duration to its remaining time.
+
+**Whisper** uses its progress percentage. For **photos**, the worker reports completed file count as a percentage and active time through that same file boundary. The manager divides the predicted seconds for completed images by the predicted task total, or uses the file count fraction if no estimate exists. Both phases smooth successive positive progress rates with fixed α = 0.30, starting with the first rate.
+
+Until progress advances, use the modeled fraction remaining. Reset at phase/lease boundaries. Translation uses the global estimate minus elapsed time only.
 
 At inventory discovery a worker with SVT encodes 60 synthetic 640×360 frames at preset 8 from FFmpeg lavfi `testsrc2=size=640x360:rate=30` to the null muxer (12-second limit). The manager derives B = 60 / elapsed seconds. Without a fitted model, video and photos use total frame pixels / (640 × 360 × B) × 1.35^(8 − preset), with cpu_used as the photo preset. Audio uses duration / (4 × B). These are rough cold-start heuristics. Missing benchmark, untrained Whisper/LLM and accelerator recognition start at zero; incompatible workers are excluded, never treated as fast.
 

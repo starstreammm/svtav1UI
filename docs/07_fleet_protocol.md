@@ -12,7 +12,7 @@ Workers default to the ports below. For remapped ports, use `svt-worker pair TOK
 | --- | --- | --- | --- |
 | `/svt.v5.Fleet/Enroll` | TLS, 33300 | `Enrollment` | Issued credentials; creates a paused device. |
 | `/svt.v5.Fleet/Refresh` | mTLS, 33301 | Empty envelope | Replacement credentials for the same UUID. |
-| `/svt.v5.Fleet/Heartbeat` | mTLS, 33301 | `Heartbeat` | Contact timing plus `cancel: string[]`, `recheck: boolean`, `suspend: boolean`, optional `keep_llm: boolean` and `job: assignment or null`. |
+| `/svt.v5.Fleet/Heartbeat` | mTLS, 33301 | `Heartbeat` | Contact timing plus `cancel: string[]`, `recheck: boolean`, `suspend: boolean`, optional `keep_llm: boolean` and `stop: boolean`, and `job: assignment or null`. |
 
 **Contact timing** is `{last_contact, expires}` in Unix seconds. **Issued credentials** add `id` (worker UUID), `cert` and `key` (PEM strings). Keep the response private. The inactivity deadline is separate from the certificate's X.509 validity.
 
@@ -26,7 +26,7 @@ Workers default to the ports below. For remapped ports, use `svt-worker pair TOK
 | `Inventory` | Strings `name, cpu, gpu, os, memory_info` (last defaults to empty), integer `cores`, positive total `memory` bytes, string maps `tools` and `plugins`, booleans `ffmpeg, whisper, whisper_gpu, whisper_npu`, numeric `benchmark_seconds` (zero if unavailable). Here `cpu` is the CPU model. |
 | `ToolPresence` | Booleans `ffmpeg`, `whisper` and list of plugin names `llm`. File presence only. |
 | `Report` | String `lease`, `phase` (video/photo/audio/whisper/llm), phase-active `seconds`, prior `audio_seconds` for recognition, `photo_seconds` for completed photo jobs, numeric phase `progress` (0–100), `detail` (up to 4096 characters), optional `metrics` and `dialogue` (below), `state` (`running`, `done` or `failed`). |
-| `Heartbeat` | Optional `background` (`-d`) and `offline` (shutdown) flags, optional `check`, `ls` and `mapping` responses, optional nullable `inventory`, numeric `cpu` usage (0–100), integer `memory` used (bytes ≥ 0), `input_check` (below), `reports` array of zero to two reports. `unique_reports()` rejects duplicate leases. |
+| `Heartbeat` | Optional `background` (`-d`), `can_stop` (supports remote shutdown) and `offline` (shutdown) flags, optional `check`, `ls` and `mapping` responses, optional nullable `inventory`, numeric `cpu` usage (0–100), integer `memory` used (bytes ≥ 0), `input_check` (below), `reports` array of zero to two reports. `unique_reports()` rejects duplicate leases. |
 
 The optional `metrics` object contains strings of up to 64 characters from one FFmpeg progress block: `frame`, `fps`, `stream_0_0_q`, `bitrate`, `total_size`, `dup_frames`, `drop_frames` and `speed`. Omit unavailable fields. The manager keeps only the latest block per lease in memory.
 
@@ -75,7 +75,7 @@ The worker exclusively creates each file, writes the probe ID as UTF-8 and close
 
 **Settings → Check** sends `check: {id}` in the next heartbeat reply. The worker responds with `check: {id, presence: ToolPresence}` or `check: {id, error}`. The manager matches the authenticated device and request ID and times out after ten seconds. This check does not replace the full inventory or change dispatch.
 
-**Stop worker** sends `stop: true` instead of assigning work to a background worker. Only a worker launched with `-d` honors it. The worker cancels active jobs, sends an offline heartbeat and exits. A certificate refresh cancels a pending stop so it cannot affect a later run.
+**More → Offline** sends `stop: true` instead of assigning work. The manager offers shutdown for workers reporting `can_stop: true` or `background: true` (older workers honor it only with `-d`). The worker cancels active jobs, sends an offline heartbeat and exits. A certificate refresh cancels a pending stop so it cannot affect a later run.
 
 ## Worker model browsing
 
@@ -119,6 +119,6 @@ On renewal, a new serial is pending until presented. The previous serial can sti
 | `authenticate(context, refresh=False)` | Checks peer identity, serial, expiry, confirmation and reconnect state. Advances serial/timing or issues credentials on refresh. |
 | `refresh(_request, context)` | Ignores the empty envelope and authenticates the client certificate in rotation mode. |
 | `probe(device, kind, **params)` | Requests a tool check, directory listing or mapping challenge over heartbeats. |
-| `stop_worker(device)` | Waits for shutdown acknowledgment from the current background worker. |
+| `stop_worker(device)` | Waits for shutdown acknowledgment from the current worker process. |
 | `heartbeat(request, context)` | Validates telemetry, authenticates, delegates to `Queue.heartbeat`, merges timing into its reply. |
 | `start()`, `stop()` | Start issues a server certificate and binds both secure listeners with their respective handlers. Stop gives each server two seconds of grace. |

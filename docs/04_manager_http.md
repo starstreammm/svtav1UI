@@ -32,9 +32,10 @@ A standalone translation needs no probe. Example body for `POST /web/task/submit
 
 | Method and path | Handler | Input → result |
 | --- | --- | --- |
-| GET /web/health | `health` | Returns `{status: "ok", functions, active, media_workers, llm_workers, llm_default}`. Function values are null or a diagnostic. `translator` and `auto_translator` report a problem only when no LLM worker is configured. `llm_default` is the default worker ID or null. `media_workers` lists physical worker IDs, names, online and paused flags and eligible `kinds`. `llm_workers` lists configured IDs, names, models, virtual flags and pause/online status. `ffmpeg` checks **FFprobe** on the manager. Unlike configured functions, `active` lists only kinds (`video`, `photo`, `whisper`, `llm`) with an available provider, excluding paused, offline, rechecking and past-deadline devices. |
+| GET /web/health | `health` | Returns `{status: "ok", closing, manual_stop, functions, active, media_workers, llm_workers, llm_default}`. `closing` indicates a pending safe close. `manual_stop` lists the names of online workers without remote stop support. Function values are null or a diagnostic. `translator` and `auto_translator` report a problem only when no LLM worker is configured. `llm_default` is the default worker ID or null. `media_workers` lists physical worker IDs, names, online and paused flags and eligible `kinds`. `llm_workers` lists configured IDs, names, models, virtual flags and pause/online status. `ffmpeg` checks **FFprobe** on the manager. Unlike configured functions, `active` lists only kinds (`video`, `photo`, `whisper`, `llm`) with an available provider, excluding paused, offline, rechecking and past-deadline devices. |
+| PUT /web/shutdown | `safe_close` | Start a [fleet drain](06_manager_queue.md#attempts-and-controls). Returns immediately; repeating the request does not reset the grace period. Preview mode or a nonstandard server → 409. |
+| DELETE /web/shutdown | `cancel_close` | Remove the drain without changing saved pause or offline settings. Cannot recall a stop already sent. Manager already exiting → 409. |
 | POST /web/health/recheck | `recheck` | Marks known devices for an asynchronous inventory refresh on heartbeat. Returns null, not new results. |
-| GET /web/settings/version | `version` | Manager version string. |
 | GET /web/settings/system | `system` | Fleet-wide `SystemSettings`. |
 | POST /web/settings/system | `save_system` | Replaces `SystemSettings`, applies the manager log level immediately and recalculates unexpired worker deadlines from last contact. Returns the saved settings. |
 | GET /web/settings/transcode | `transcode` | Current `TranscodeSettings`. |
@@ -57,15 +58,15 @@ Settings writes are replacements, not patches. Omitted defaulted fields revert t
 | PUT /web/devices/{device}/name | `rename_device` | Body: `{name: string}`. Updates only the worker’s display name, without completing setup. Blank restores the hostname. Unknown device → 404. Returns null. |
 | PUT /web/devices/{device} | `configure` | Body: `DeviceSettings`. New or changed mappings require [verification](07_fleet_protocol.md#mapping-checks) before any write. Unknown device → 404, offline/stopping or concurrent edit → 409, invalid folder or rule → 400/422, worker error → 502, three-second timeout → 504. The first successful save clears the setup pause; later edits preserve pause state. Returns null. |
 | POST /web/devices/{device}/confirm | `confirm` | Approves a requested expired identity for renewal for five minutes; no eligible request → 409. Returns null. |
-| POST /web/devices/{device}/pause | `pause` | Query `paused=true` or `paused=false` and optional `mode=drain` (default) or `mode=instant`. Any pause change during setup or instant pause during local inference → 409. |
+| POST /web/devices/{device}/pause | `pause` | Query `paused=true` or `paused=false` and optional `mode=drain` (default) or `mode=instant`. Any pause change during setup or safe close, or instant pause during local inference → 409. |
 | POST /web/devices/{device}/pause-llm | `pause_llm` | Future Unix seconds `until` sets a one-time pause; no parameters clears it. Instead, `busy=resume` skips the current daily window and clears any one-time pause; `busy=restore` reinstates the window without changing a one-time pause. Unknown or virtual device → 404; setting without a local plugin or a busy action outside the window → 409. |
 | POST /web/devices/{device}/check | `check_tools` | Returns and saves `{ffmpeg, whisper, llm}` from the selected worker. Offline or stopping → 409, probe error → 502, ten-second timeout → 504. |
-| POST /web/devices/{device}/stop | `stop_worker` | Requests shutdown of an online background worker. Waits for its offline heartbeat, recovers unfinished leases and clears the alarm. Foreground, offline, stopping or reconnected → 409; no acknowledgment within 12 seconds → 504. |
+| POST /web/devices/{device}/stop | `stop_worker` | Requests shutdown of an online worker with `can_stop`. Waits for its offline heartbeat, recovers unfinished leases and clears the alarm. Unsupported, offline, stopping or reconnected → 409; no acknowledgment within 12 seconds → 504. |
 | POST /web/devices/{device}/offline | `offline` | Virtual devices only. Required boolean query `offline`; true recovers active leases, false re-enables dispatch. Clears the alarm. |
 | POST /web/devices/{device}/alarm | `alarm` | Optional `deadline` in future Unix seconds; omit to clear. Stops new assignments at the deadline and pauses the device once idle. Unknown device → 404. |
 | DELETE /web/devices/{device} | `revoke` | Removes the device and its authentication record; running assignments or pending stages pinned to the device → 409. Returns null even for an absent ID. |
 
-Both device types expose `online` and nullable `deadline`. Paired devices also report `background` (started with `-d`), `setup_pending`, `instant` and `local_llm`. Virtual devices return `{id, virtual: true, paused, online, offline, deadline, config: {alias, base_url, model}}` without the API key. They use the same pause and delete routes but no pairing or certificates.
+Both device types expose `online` and nullable `deadline`. Paired devices also report `background` (started with `-d`), `can_stop` (supports remote shutdown), `setup_pending`, `instant` and `local_llm`. Virtual devices return `{id, virtual: true, paused, online, offline, deadline, config: {alias, base_url, model}}` without the API key. They use the same pause and delete routes but no pairing or certificates.
 
 A paired device has `virtual: false`, `id`, `config`, `inventory`, `paused`, `online`, `last_contact`, `expires`, `expired`, `confirmation_required`, `presence` (nullable), `cpu` (percent) and `memory` (used bytes). Contact and expiry are Unix seconds. See [wire types](07_fleet_protocol.md) for inventory versus presence.
 
@@ -96,14 +97,14 @@ A paired device has `virtual: false`, `id`, `config`, `inventory`, `paused`, `on
 - The required media `type` selects a [pipeline](06_manager_queue.md#what-done-means). Video stages require positive bitrate and MP4 output. Whisper requires `subtitle`; LLM variants also require a distinct `tran`. Every requested destination is checked.
 - For images, `output` is a directory. Each `output_name` must be nonblank and contain neither slash nor backslash. The manager appends `.avif`.
 - Translation requires an existing SRT input, a distinct SRT output and different languages. Optional top-level `worker_id` must identify a configured LLM worker from health. An omitted or null ID uses the default worker at enqueue time. Both local and virtual workers can be selected while offline or paused.
-- Both submission routes accept `retry_uid` instead of `update` to move a failed stage back to waiting with its original UID, group and a fresh retry budget. The WebUI uses this for linked stages.
+- Both submission routes accept `retry_uid` instead of `update`. It identifies the failed stage to replace, not the new task’s UID. The manager queues a new independent task and removes the failure in one transaction. In `--test` mode, retries can use fictional sample paths.
 - An edit must target a waiting job in the same editor. Video pipeline options may change. Only images may change their input list. Edits retain queue position unless prioritized. Priority places the job ahead of the current first waiting item.
 
 ## Monitoring, queue operations and history
 
 | Method and path | Handler | Input → result |
 | --- | --- | --- |
-| GET /web/dashboard | `dashboard` | `{devices, running, waiting, waiting_groups, waiting_llm, failed}`: online devices, running stages, raw queued stage count, Waiting row count, Translations row count and failed group count. Only the display counts include pending translations. |
+| GET /web/dashboard | `dashboard` | `{devices, running, waiting, waiting_groups, waiting_llm, completed, failed}`: online devices, running stages, raw queued stage count, Waiting row count, Translations row count and grouped counts for Completed and Failed. Pending translations count toward the queue display totals, not the raw queued stage count. |
 | GET /web/task/running | `running_details` | Query `uid`. Original submission for the running stage, without worker credentials, mapped paths or staging data. No longer running → 404. |
 | GET /web/task/running/dialogue | `running_dialogue` | Query `uid`. Running translation only; otherwise 404. Returns `null` before a preview arrives, then `{messages, output, buffered}` for the current exchange. Each message has `role` and `content`. With `buffered: true`, the provider returns whole replies and the latest complete pair is shown. No HTTP caching or dialogue history. |
 | POST /web/task/running/cancel | `cancel` | Query `uid`. Cancels background work or fails the lease without retry. Not running → 404. Returns null. |
@@ -113,6 +114,7 @@ A paired device has `virtual: false`, `id`, `config`, `inventory`, `paused`, `on
 | POST /web/task/waiting/delete | `remove_waiting` | Query `uid`. Deletes a waiting row; stale UID → 409. Returns null. |
 | POST /web/task/waiting/llm/delete | `remove_waiting` | Same handler and state check; neither alias restricts job kind. |
 | GET /web/task/failed | `failed` | Failed views, newest finish first. |
+| POST /web/task/failed/retry | `retry_failed` | Query `uid`. Revalidates one failed stage with its saved settings and returns the new task’s UID. No longer failed → 409. In `--test` mode, queues in memory without checking sample paths. |
 | GET /web/task/completed | `completed` | Stored result objects, newest finish first. |
 | POST /web/task/completed/delete | `remove_completed` | Query `uid`. Deletes only the completed history row, not files or training samples. |
 | POST /web/task/failed/delete | `remove_failed` | Query `uid`. Deletes only a failed row; absent or other state is a no-op. Returns null. |
@@ -122,11 +124,13 @@ A paired device has `virtual: false`, `id`, `config`, `inventory`, `paused`, `on
 
 Grouped Waiting includes a translation only alongside waiting media from its group. Grouped Translations lists the remaining translation-only groups. While Whisper runs, a read-only `pending=true` translation uses the producer UID for display only and follows the same rule. Without grouping, both endpoints return only actual queued stages of their respective types.
 
+When a grouped waiting stage has a placement but lacks an `estimated_finish`, `earliest_finish` gives the delay until its planned start plus known phase durations, in seconds. This is a lower bound, not a full finish forecast.
+
 For grouped sorting, set `grouped: true` and pass group IDs as `uid`, `last` and `next`. For deletion, repeat the `uid` query parameter for each displayed, non-pending stage. Only matching records in the selected state are removed. A stale waiting UID rolls back the entire deletion.
 
 **Running row:** `uid, group_uid, type, device, worker_name, dispatch_eta, kind, phase, progress, detail, elapsed, eta, suspended, inputs, photo_folder, outputs, args, retry, error, media_seconds, metrics`. `media_seconds` is trimmed duration for video and recognition; `metrics` contains available live FFmpeg fields. Elapsed and remaining ETA are seconds (zero ETA means unavailable); paths are arrays of manager-side strings. `photo_folder` is the common source directory with System prefixes hidden for photos, otherwise null. Provider jobs use the selected virtual device ID or `manager` for a configured manager API connection.
 
-**List rows:** `display.inputs` and `display.outputs` are compact path arrays with System prefixes hidden. Photo batches use the common source directory in all lists. Original paths are unchanged. Waiting rows include provisional `device`, `worker_name`, stage duration `planned_eta` in seconds and UTC `estimated_finish` (each nullable). History includes actual `device`, `worker_name`, `retry` and nullable `dispatch_eta` in seconds.
+**List rows:** `display.inputs` and `display.outputs` are compact path arrays with System prefixes hidden. Photo batches use the common source directory in all lists. Original paths are unchanged. Waiting rows include provisional `device`, `worker_name`, stage duration `planned_eta` and time until completion `estimated_finish` (each nullable). Both intervals are in seconds; only `estimated_finish` includes queue time. History includes actual `device`, `worker_name`, `retry` and nullable `dispatch_eta` in seconds.
 
 **Waiting/failed row:** `view(row)` expands the original payload and adds `uid, sort, retry, type, eta, error, time`. The error list accumulates messages. Time is the last finish timestamp or null.
 

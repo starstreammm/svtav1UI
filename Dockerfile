@@ -45,6 +45,7 @@ COPY --from=manager-deps --exclude=**/tests /app/.venv /app/.venv
 COPY --from=media /ffprobe /usr/local/bin/ffprobe
 ENV PATH="/app/.venv/bin:$PATH" SVT_BEHIND_NGINX=1
 COPY manager/*.py ./manager/
+COPY manager/sql/*.sql ./manager/sql/
 RUN mkdir -m 700 /app/manager/data
 COPY build/client/ /usr/share/nginx/html/
 COPY docker/nginx.conf /etc/nginx/nginx.conf

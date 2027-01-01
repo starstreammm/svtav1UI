@@ -4,7 +4,7 @@ import asyncio
 import json
 import math
 import tempfile
-from collections import defaultdict
+from collections import defaultdict, deque
 from pathlib import Path
 from statistics import fmean
 
@@ -106,6 +106,33 @@ def predict(model, vectors):
     if isinstance(model, float):
         return [model] * len(vectors)
     return model.predict(vectors, thread_count=1)
+
+
+class FFmpegRate:
+    """Smooth the trailing progress rate in active phase seconds."""
+
+    def __init__(self):
+        self.samples = deque([(0.0, 0.0)])
+        self.rate = 0.0
+
+    def update(self, elapsed, fraction):
+        last_time, last_fraction = self.samples[-1]
+        if elapsed <= last_time or fraction <= last_fraction:
+            return self.rate
+
+        self.samples.append((elapsed, fraction))
+        window = min(13.0, elapsed)
+        start = elapsed - window
+        # Keep the sample immediately before the window for interpolation.
+        while len(self.samples) > 2 and self.samples[1][0] <= start:
+            self.samples.popleft()
+        t0, p0 = self.samples[0]
+        t1, p1 = self.samples[1]
+        at_start = p0 + (p1 - p0) * ((start - t0) / (t1 - t0))
+        sample = (fraction - at_start) / window
+        alpha = -math.expm1(-(elapsed - last_time) / 33.0)
+        self.rate = self.rate + alpha * (sample - self.rate) if self.rate else sample
+        return self.rate
 
 
 class Estimator:
@@ -277,9 +304,15 @@ class Estimator:
             photos = plan[phase]["photos"]
             completed = round(fraction * len(photos))
             fraction = sum(photos[:completed]) / seconds
-        last, elapsed, rate = self.live.get((report.lease, phase), (0, 0, 0))
-        if report.seconds > elapsed and fraction > last:
-            sample = (fraction - last) / (report.seconds - elapsed)
-            rate = 0.3 * sample + 0.7 * rate if rate else sample
-            self.live[report.lease, phase] = fraction, report.seconds, rate
+        key = report.lease, phase
+        if phase in ("video", "audio"):
+            if key not in self.live:
+                self.live[key] = FFmpegRate()
+            rate = self.live[key].update(report.seconds, fraction)
+        else:
+            last, elapsed, rate = self.live.get(key, (0, 0, 0))
+            if report.seconds > elapsed and fraction > last:
+                sample = (fraction - last) / (report.seconds - elapsed)
+                rate = 0.3 * sample + 0.7 * rate if rate else sample
+                self.live[key] = fraction, report.seconds, rate
         return tail + (1 - fraction) * (1 / rate if rate else seconds)

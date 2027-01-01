@@ -420,6 +420,7 @@ class Heartbeat(BaseModel):
     ls: ModelListing | None = None
     check: ToolCheck | None = None
     background: bool = False
+    can_stop: bool = False
     inventory: Inventory | None = None
     cpu: float = Field(ge=0, le=100)
     memory: int = Field(ge=0)

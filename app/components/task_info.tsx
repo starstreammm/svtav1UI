@@ -1,4 +1,4 @@
-import { Box, Typography, type TypographyVariant } from "@mui/material";
+import { Box, Typography } from "@mui/material";
 
 import ExpandMore from "@mui/icons-material/ExpandMoreRounded";
 import type { VideoInfo, VideoTranscodeArgs, ImageInfo, ImageTranscodeArgs } from "~/models/task";
@@ -24,7 +24,7 @@ export function PhotoSummary({ folder, count }: { folder: string; count: number 
             >
                 {folder}
             </Box>
-            <Typography component="span" variant="caption" color="text.secondary" noWrap>
+            <Typography component="span" className="numeric" variant="caption" color="text.secondary" noWrap>
                 + {count} {count === 1 ? "image" : "images"}
             </Typography>
         </Box>
@@ -44,31 +44,14 @@ export function formatBytes(bytes: number): string {
 }
 
 
-export function TaskInfoItemBase({
-    content,
-    size = "body2",
-}: {
-    content: TaskField[];
-    size?: TypographyVariant;
-}) {
+export function FileIndex({ position, className = "numeric" }: { position: number; className?: string }) {
+    return <span className={className}>{String(position).padStart(3, "0")}</span>;
+}
+
+export function CountTitle({ title, count }: { title: string; count: number | string }) {
     return (
         <>
-            {content.map(([key, value]) => (
-                <Typography
-                    key={key}
-                    variant={size}
-                    sx={{
-                        overflowWrap: "anywhere",
-                        wordBreak: "break-all",
-                        textIndent: "3em hanging",
-                    }}
-                >
-                    <Box component="b" sx={{ color: "secondary.dark" }}>
-                        {key}:
-                    </Box>{" "}
-                    {value}
-                </Typography>
-            ))}
+            {title} · <span className="numeric">{count}</span>
         </>
     );
 }
@@ -119,12 +102,10 @@ export function MediaInfo({
     file,
     index,
     originalSize,
-    editor = false,
 }: {
     file: VideoInfo | ImageInfo;
     index?: number;
     originalSize?: number;
-    editor?: boolean;
 }) {
     const fields: TaskField[] = [
         ["Size", formatBytes(file.size)],
@@ -147,9 +128,9 @@ export function MediaInfo({
     fields.push(
         ["Pixel format", file.pix_fmt],
         ["SAR", file.sar],
-        ["Color space", file.color_space],
-        ["Transfer", file.color_transfer],
-        ["Primaries", file.color_primaries],
+        ["Color space", file.color_space || "N/A"],
+        ["Transfer", file.color_transfer || "N/A"],
+        ["Primaries", file.color_primaries || "N/A"],
     );
     if ("output_name" in file && originalSize === undefined) {
         fields.push(
@@ -158,18 +139,6 @@ export function MediaInfo({
             ["Rotation", file.rotate === null ? "None" : Rotate[file.rotate]],
             ["SAR fix", file.sar_fix || "None", "full"],
             ["Zscale", file.zscale, "full"],
-        );
-    }
-    if (editor) {
-        return (
-            <TaskInfoItemBase
-                size="body1"
-                content={[
-                    ["Name", file.path.slice(file.path.lastIndexOf("/") + 1)],
-                    ["Path", file.path],
-                    ...fields,
-                ]}
-            />
         );
     }
     if (index === undefined) {
@@ -183,7 +152,7 @@ export function MediaInfo({
     return (
         <details className="task-file" open={index === 1}>
             <summary>
-                <span className="task-file-number">{index}</span>
+                <FileIndex position={index} className="task-file-number" />
                 <TaskPath path={file.path} />
                 <ExpandMore fontSize="small" />
             </summary>

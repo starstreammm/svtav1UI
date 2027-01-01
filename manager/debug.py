@@ -125,16 +125,15 @@ def seed(queue):
 
     pool = queue.pool()
 
-    def add_job(task, state, device):
-        uid = queue.enqueue(task)
-        kind = stage(task["type"])
-        table = waiting_table(task["type"])
-        row = db.execute(f"SELECT estimates FROM {table} WHERE uid=?", (uid,)).fetchone()
+    def move_job(uid, state, device):
+        row = db.execute("SELECT type,estimates FROM waiting WHERE uid=?", (uid,)).fetchone()
+        kind = stage(row["type"])
+        table = waiting_table(row["type"])
         plan = json.loads(row["estimates"])[device]
         db.execute(
             f"""INSERT INTO jobs(uid,type,kind,payload,sort,priority,retry,errors,state,device,
-                phase,estimate,worker_name,dispatch_eta)
-                SELECT uid,type,?,payload,sort,priority,retry,errors,?,?,?,?,?,?
+                phase,estimate,worker_name,dispatch_eta,parent_uid)
+                SELECT uid,type,?,payload,sort,priority,retry,errors,?,?,?,?,?,?,parent_uid
                 FROM {table} WHERE uid=?""",
             (
                 kind,
@@ -148,7 +147,6 @@ def seed(queue):
             ),
         )
         db.execute(f"DELETE FROM {table} WHERE uid=?", (uid,))
-        return uid
 
     with db:
         waiting = {}
@@ -157,8 +155,8 @@ def seed(queue):
             waiting[task_type] = sample(task_type, pending)
             queue.enqueue(waiting[task_type])
 
-            running = sample(task_type, active)
-            uid = add_job(running, "running", device)
+            uid = queue.enqueue(sample(task_type, active))
+            move_job(uid, "running", device)
             detail = {
                 "video": "Encoding frame 2304 / 5760",
                 "photo": "Encoding image 1 / 2",
@@ -171,20 +169,24 @@ def seed(queue):
             )
 
             failed = sample(task_type, error)
-            message = {
+            messages = {
                 "video": "FFmpeg exited with status 1",
                 "photo": f"Input checksum mismatch on worker: {input_paths(failed)[0]}",
                 "whisper": "Whisper could not load the recognition model",
                 "llm": "Translation provider timed out",
-            }[kind]
-            db.execute(
-                "UPDATE jobs SET finished=?,errors=? WHERE uid=?",
-                (
-                    (timestamp - timedelta(minutes=index)).isoformat(),
-                    json.dumps([message]),
-                    add_job(failed, "failed", device),
-                ),
-            )
+            }
+            uid = queue.enqueue(failed)
+            parts = db.execute(
+                "SELECT uid,type FROM waiting WHERE uid=? OR parent_uid=?", (uid, uid)
+            ).fetchall()
+            finished = (timestamp - timedelta(minutes=index)).isoformat()
+            for part in parts:
+                move_job(part["uid"], "failed", device)
+                message = messages[stage(part["type"])]
+                db.execute(
+                    "UPDATE jobs SET finished=?,errors=? WHERE uid=?",
+                    (finished, json.dumps([message]), part["uid"]),
+                )
 
             completed = sample(task_type, done)
             finished = (timestamp - timedelta(minutes=20 + index)).isoformat()
@@ -213,9 +215,11 @@ def seed(queue):
                 ]
             elif kind == "whisper":
                 result.update(input=input_paths(completed), args=completed["args"]["subtitle"])
+            uid = queue.enqueue(completed)
+            move_job(uid, "completed", device)
             db.execute(
                 "UPDATE jobs SET progress=100,finished=?,result=? WHERE uid=?",
-                (finished, json.dumps(result), add_job(completed, "completed", device)),
+                (finished, json.dumps(result), uid),
             )
 
         for phase, task, seconds in [

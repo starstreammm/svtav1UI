@@ -2,11 +2,12 @@ import { IconButton, Tooltip, Typography } from "@mui/material";
 import MoveTop from "@mui/icons-material/VerticalAlignTopRounded";
 import { useState, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { DragDropProvider } from "@dnd-kit/react";
+import { DragDropProvider, type BeforeDragStartEvent } from "@dnd-kit/react";
 import { isSortable, useSortable } from "@dnd-kit/react/sortable";
 
 import { stages, type ApiWaiting, type TaskGroup } from "~/models/waiting";
 import useLocalStorage from "~/hooks/storage";
+import { useTaskDate, WaitingClock } from "~/hooks/task_time";
 import { TaskList, TaskRow } from "~/components/task_list";
 import StageAction from "~/components/stage_action";
 import TaskEditor from "~/insert/task_editor";
@@ -14,16 +15,30 @@ import { deleteWaitingItem, fetchWaitingList, resortWaitingItem } from "./functi
 
 type WaitingGroup = TaskGroup<ApiWaiting>;
 
+function preserveDragColumns({ operation }: BeforeDragStartEvent) {
+    const row = operation.source?.element;
+    if (!(row instanceof HTMLElement) || !row.parentElement) return;
+
+    // Fixed drag feedback loses subgrid. The outer tracks already include the row's padding.
+    const columns = getComputedStyle(row.parentElement).gridTemplateColumns.split(" ");
+    const { paddingInlineStart, paddingInlineEnd } = getComputedStyle(row);
+    const last = columns.length - 1;
+    columns[0] = `calc(${columns[0]} - ${paddingInlineStart})`;
+    columns[last] = `calc(${columns[last]} - ${paddingInlineEnd})`;
+    row.style.setProperty("--task-drag-columns", columns.join(" "));
+}
+
 function QueueFinish({ tasks }: { tasks: WaitingGroup[] }) {
     let latest = 0;
     let incomplete = false;
     for (const task of tasks) {
         for (const part of stages<ApiWaiting>(task)) {
-            if (part.estimated_finish) latest = Math.max(latest, Date.parse(part.estimated_finish));
+            if (part.estimated_finish) latest = Math.max(latest, part.estimated_finish);
             else incomplete = true;
             if (part.type === "whisper_llm") incomplete = true;
         }
     }
+    const finish = useTaskDate(latest);
     return (
         <Typography
             variant="body2"
@@ -31,9 +46,9 @@ function QueueFinish({ tasks }: { tasks: WaitingGroup[] }) {
             sx={{ ml: "auto", textAlign: "right", minWidth: 0 }}
         >
             Estimated finish:{" "}
-            {latest
-                ? new Date(latest).toLocaleString(undefined, { dateStyle: "short", timeStyle: "medium" })
-                : "—"}
+            <span className="numeric">
+                {finish?.toLocaleString(undefined, { dateStyle: "short", timeStyle: "medium" }) ?? "—"}
+            </span>
             {latest > 0 && incomplete && " (partial)"}
         </Typography>
     );
@@ -97,7 +112,7 @@ export function WaitingQueue({ translations }: { translations: boolean }) {
     };
 
     return (
-        <>
+        <WaitingClock>
             {editing && <TaskEditor task={editing} {...editor} />}
             <TaskList<ApiWaiting>
                 title={translations ? "Translations" : "Waiting"}
@@ -109,6 +124,7 @@ export function WaitingQueue({ translations }: { translations: boolean }) {
             >
                 {(visible) => (
                     <DragDropProvider
+                        onBeforeDragStart={preserveDragColumns}
                         onDragStart={() => setDragging(true)}
                         onDragEnd={({ operation, canceled }) => {
                             setDragging(false);
@@ -134,7 +150,7 @@ export function WaitingQueue({ translations }: { translations: boolean }) {
                     </DragDropProvider>
                 )}
             </TaskList>
-        </>
+        </WaitingClock>
     );
 }
 

@@ -9,7 +9,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Event
-from time import time
+from time import monotonic, time
 
 from . import scheduler, translation
 from .eta import Estimator
@@ -106,13 +106,15 @@ def staging(lease, destinations):
 class Queue:
     def __init__(self, *, debug=False):
         self.debug = debug
+        self.stop_after: float | None = None
         self.db = database(debug=debug)
         self.background = {}
         self.metrics = {}
         self.dialogues = {}
         # None reserves a batch; only a loaded (backend, path) can bypass load limits.
         self.llm_batches = {}
-        self.detached = set()
+        # Remotely stoppable workers, mapped to their current background flag.
+        self.stoppable: dict[str, bool] = {}
         self.checks = {}
         self.recheck = set()
         self.cleanup_pending = set()
@@ -167,6 +169,25 @@ class Queue:
             "SELECT * FROM jobs WHERE state=? ORDER BY sort,uid", (state,)
         ).fetchall()
 
+    @property
+    def closing(self):
+        return self.stop_after is not None
+
+    @property
+    def stopping_workers(self):
+        return self.stop_after is not None and monotonic() >= self.stop_after
+
+    def set_closing(self, closing: bool):
+        if closing == self.closing:
+            return
+        # Override dispatch and suspension, not the saved pause modes or alarms.
+        with self.db:
+            for (device,) in self.db.execute("SELECT id FROM devices WHERE paused=2"):
+                self.suspend_jobs(device, not closing)
+        # Leave a brief opportunity to cancel even if the whole fleet is idle.
+        self.stop_after = monotonic() + 3 if closing else None
+        log.info("Safe close %s", "requested" if closing else "cancelled")
+
     def devices(self):
         current = time()
         local_llm = {
@@ -181,11 +202,12 @@ class Queue:
                 virtual=False,
                 config=config.model_dump(),
                 **llm_status(config, r, current),
-                paused=bool(r["paused"]),
+                paused=self.closing or bool(r["paused"]),
                 setup_pending=r["paused"] == SETUP_PENDING,
-                instant=r["paused"] == 2,
+                instant=not self.closing and r["paused"] == 2,
                 local_llm=r["id"] in local_llm,
-                background=r["id"] in self.detached,
+                background=self.stoppable.get(r["id"], False),
+                can_stop=r["id"] in self.stoppable,
                 deadline=r["deadline"],
                 online=current - r["seen"] < OFFLINE and r["expires"] > current,
                 last_contact=r["contact"],
@@ -203,14 +225,15 @@ class Queue:
         ]
 
     def virtual_devices(self):
+        busy = self.busy_providers() if self.closing else None
         return [
             dict(
                 id=r["id"],
                 virtual=True,
-                online=not r["offline"],
+                online=not r["offline"] and (busy is None or r["id"] in busy),
                 offline=bool(r["offline"]),
                 deadline=r["deadline"],
-                paused=bool(r["paused"]),
+                paused=self.closing or bool(r["paused"]),
                 config=dict(alias=r["alias"], base_url=r["base_url"], model=r["model"]),
             )
             for r in self.db.execute(
@@ -221,8 +244,15 @@ class Queue:
     def all_devices(self):
         return self.devices() + self.virtual_devices()
 
-    @staticmethod
-    def llm_workers(devices, pool):
+    def busy_providers(self):
+        return {
+            row[0]
+            for row in self.db.execute(
+                "SELECT device FROM jobs WHERE state='running' AND assignment IS NULL"
+            )
+        }
+
+    def llm_workers(self, devices, pool):
         workers = []
         for device in devices:
             if "llm" not in pool[device["id"]]["kinds"]:
@@ -249,8 +279,8 @@ class Queue:
                     name=pool["manager"]["name"],
                     model=pool["manager"]["model"],
                     virtual=True,
-                    paused=False,
-                    online=True,
+                    paused=self.closing,
+                    online=not self.closing or "manager" in self.busy_providers(),
                 )
             )
         return workers
@@ -259,6 +289,8 @@ class Queue:
         if devices is None:
             devices = self.all_devices()
         pool = scheduler.workers(devices, translator or self.translator)
+        if self.closing and "manager" in pool:
+            pool["manager"]["available"] = False
         for device in devices:
             if not device["virtual"]:
                 key = device["id"]
@@ -293,7 +325,7 @@ class Queue:
                 if update is not None:
                     raise ValueError("Cannot edit and retry at the same time")
                 failed = self.db.execute(
-                    "SELECT * FROM jobs WHERE uid=? AND state='failed'", (retry_uid,)
+                    "SELECT kind,payload FROM jobs WHERE uid=? AND state='failed'", (retry_uid,)
                 ).fetchone()
                 if (
                     not failed
@@ -301,15 +333,13 @@ class Queue:
                     or task["type"].startswith("whisper_video")
                 ):
                     raise ValueError("Failed stage no longer exists or its type changed")
-                # Reuse the stage identity and cleanup handoff, with a fresh retry budget.
-                table = waiting_table(failed["type"])
-                self.db.execute(
-                    f"""INSERT INTO {table}(uid,type,payload,sort,priority,parent_uid)
-                        SELECT uid,type,payload,sort,priority,parent_uid FROM jobs WHERE uid=?""",
-                    (retry_uid,),
-                )
-                self.db.execute("DELETE FROM jobs WHERE uid=?", (retry_uid,))
-                update = retry_uid
+                previous = json.loads(failed["payload"])
+                if failed["kind"] != "photo" and sources(task) != sources(previous):
+                    raise ValueError("Cannot change input files")
+                if self.debug and failed["kind"] == "llm":
+                    task["input_bytes"] = previous["input_bytes"]
+                if failed["kind"] == "whisper" and "_delete_inputs" in previous:
+                    task["_delete_inputs"] = previous["_delete_inputs"]
             if update is not None and task["type"] not in ("photo", "llm"):
                 row = self.db.execute(
                     "SELECT type,parent_uid FROM waiting_media WHERE uid=?", (update,)
@@ -324,6 +354,9 @@ class Queue:
                     ).fetchone():
                         raise ValueError("This task already has a video stage")
             uid = self.enqueue(task, priority, update)
+            if retry_uid is not None:
+                # Manual retries are new submissions, not new attempts in the old group.
+                self.db.execute("DELETE FROM jobs WHERE uid=?", (retry_uid,))
         action = (
             "Retried" if retry_uid is not None else "Edited" if update is not None else "Queued"
         )
@@ -418,7 +451,7 @@ class Queue:
         return uid
 
     def claim(self, device):
-        if self.debug:
+        if self.debug or self.closing:
             return None
         pool = self.pool()
         if device not in pool or not pool[device]["available"]:
@@ -554,10 +587,10 @@ class Queue:
         record = self.db.execute("SELECT * FROM devices WHERE id=?", (device,)).fetchone()
         if not record:
             raise PermissionError()
-        if beat.background and not beat.offline:
-            self.detached.add(device)
+        if not beat.offline and (beat.can_stop or beat.background):
+            self.stoppable[device] = beat.background
         else:
-            self.detached.discard(device)
+            self.stoppable.pop(device, None)
         with self.db:
             self.db.execute(
                 "UPDATE devices SET seen=?,cpu=?,memory=?,inventory=COALESCE(?,inventory) WHERE id=?",
@@ -670,11 +703,14 @@ class Queue:
             cancel=cancel,
             recheck=device in self.recheck,
             job=None,
-            suspend=record["paused"] == 2,
+            suspend=not self.closing and record["paused"] == 2,
             keep_llm=device in self.llm_batches,
             load_for_ms=load_for_ms,
         )
         if cancel:
+            return reply
+        if self.stopping_workers and not running and device in self.stoppable:
+            reply["stop"] = True
             return reply
         known = {report.lease for report in beat.reports}
         missing = next(
@@ -691,7 +727,7 @@ class Queue:
             assigned = json.loads(missing["assignment"])["config"]
             cached = self.llm_batches.get(device) == model_key(assigned)
             defer = not cached and llm_status(config, record, time())["llm_load_blocked"]
-        if record["paused"] or (missing and beat.inventory) or defer:
+        if self.closing or record["paused"] or (missing and beat.inventory) or defer:
             if missing:
                 self.recover(missing)
             self.llm_batches.pop(device, None)
@@ -710,21 +746,24 @@ class Queue:
             reply["job"] = json.loads(row["assignment"])
         return reply
 
+    def suspend_jobs(self, device, suspend):
+        if suspend:
+            self.db.execute(
+                """UPDATE jobs SET paused_at=COALESCE(paused_at,?)
+                   WHERE state='running' AND device=? AND kind!='llm'""",
+                (time(), device),
+            )
+        else:
+            self.db.execute(
+                """UPDATE jobs SET started=started+?-paused_at, paused_at=NULL
+                   WHERE state='running' AND device=? AND paused_at IS NOT NULL""",
+                (time(), device),
+            )
+
     def pause(self, device, mode):
         with self.db:
             if self.db.execute("UPDATE devices SET paused=? WHERE id=?", (mode, device)).rowcount:
-                if mode == 2:
-                    self.db.execute(
-                        """UPDATE jobs SET paused_at=COALESCE(paused_at,?)
-                                     WHERE state='running' AND device=? AND kind!='llm'""",
-                        (time(), device),
-                    )
-                else:
-                    self.db.execute(
-                        """UPDATE jobs SET started=started+?-paused_at, paused_at=NULL
-                                     WHERE state='running' AND device=? AND paused_at IS NOT NULL""",
-                        (time(), device),
-                    )
+                self.suspend_jobs(device, mode == 2)
                 return
             if not self.db.execute(
                 "UPDATE virtual_devices SET paused=? WHERE id=?", (mode, device)
@@ -1058,6 +1097,14 @@ class Queue:
                             row["uid"],
                         )
                         self.disconnect(row["device"])
+            if (
+                self.stopping_workers
+                and not self.background
+                and not self.checks
+                and not self.rows("running")
+                and not any(d["online"] for d in self.devices())
+            ):
+                return
             provider = translation.connection(self.translator)
             if self.translator.llm_type == "openai-api" and provider:
                 row = self.claim("manager")

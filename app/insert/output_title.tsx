@@ -1,19 +1,17 @@
-import { Box, ButtonBase, Typography } from "@mui/material";
+import { Box, ButtonBase, Paper, Typography } from "@mui/material";
 import FolderRoundedIcon from "@mui/icons-material/FolderRounded";
 import ChevronRightRoundedIcon from "@mui/icons-material/ChevronRightRounded";
 import { useState } from "react";
 import PathDialog, { type useOutputDirectory } from "~/components/path_dialog";
 import { IslandHeader } from "./editor_layout";
 
-export type OutputDirectory = ReturnType<typeof useOutputDirectory>;
-
-export default function OutputTitle({
+export default function OutputIsland({
     directory,
-    divider = false,
+    mergedOutput,
     children,
 }: {
-    directory: OutputDirectory | null;
-    divider?: boolean;
+    directory: ReturnType<typeof useOutputDirectory> | null;
+    mergedOutput?: React.ReactNode;
     children?: React.ReactNode;
 }) {
     const [open, setOpen] = useState(false);
@@ -22,20 +20,22 @@ export default function OutputTitle({
     const split = path.lastIndexOf("/") + 1;
 
     return (
-        <>
-            <IslandHeader title="Output(s)" divider={divider}>
+        <Paper className="island">
+            <IslandHeader title="Output">
                 <Box
                     sx={{
                         display: "flex",
-                        gap: { xs: 2, lg: 3 },
+                        gap: 1,
                         whiteSpace: "nowrap",
-                        "@container (23rem <= width < 27rem)": {
-                            "& .MuiButton-startIcon": { display: "none" },
+                        "@container (width < 26rem)": {
+                            "& .MuiButton-outlined": { minWidth: 36 },
+                            "& .MuiButton-outlined .MuiButton-startIcon": { m: 0 },
+                            "& .MuiButton-outlined .rename-label": { display: "none" },
                         },
-                        "@container (width < 23rem)": {
-                            "& .MuiButton-root": { minWidth: 36 },
-                            "& .MuiButton-startIcon": { m: 0 },
-                            "& .rename-label": { display: "none" },
+                        "@container (width < 16rem)": {
+                            "& .MuiButton-contained": { minWidth: 36 },
+                            "& .MuiButton-contained .MuiButton-startIcon": { m: 0 },
+                            "& .MuiButton-contained .rename-label": { display: "none" },
                         },
                     }}
                 >
@@ -44,7 +44,7 @@ export default function OutputTitle({
             </IslandHeader>
             <ButtonBase
                 disabled={!directory}
-                aria-label={value ? `Output Path: ${value}` : "Output Path"}
+                aria-label={value ? `Output path: ${value}` : "Output path"}
                 title={value}
                 onClick={() => setOpen(true)}
                 sx={{
@@ -89,20 +89,21 @@ export default function OutputTitle({
                             maxWidth: "100%",
                         }}
                     >
-                        {path.slice(split) || value || "Output Path"}
+                        {path.slice(split) || value || "Output path"}
                     </Typography>
                 </Box>
                 {directory && <ChevronRightRoundedIcon sx={{ ml: "auto", color: "text.secondary" }} />}
             </ButtonBase>
+            {mergedOutput && <div className="file-output merged-output">{mergedOutput}</div>}
             {open && directory && (
                 <PathDialog
-                    label="Output Path"
+                    label="Output path"
                     purpose={directory.purpose}
                     value={directory.value}
                     onSelect={directory.onChange}
                     onClose={() => setOpen(false)}
                 />
             )}
-        </>
+        </Paper>
     );
 }

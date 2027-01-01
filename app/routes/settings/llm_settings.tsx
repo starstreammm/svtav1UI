@@ -26,11 +26,11 @@ function OpenAIConnectionFields({ value, onSave }: { value: string; onSave: (val
                 if (connection !== value) onSave(connection);
             }}
         >
-            {["Base URL", "API Key", "Model"].map((label, index) => (
+            {["Base URL", "API key", "Model"].map((label, index) => (
                 <TextField
                     key={label}
                     label={label}
-                    type={label === "API Key" ? "password" : "text"}
+                    type={label === "API key" ? "password" : "text"}
                     value={draft[index] ?? ""}
                     onChange={(event) => {
                         const next = [...draft];

@@ -5,13 +5,16 @@ export function RotateSelector({
     value,
     onChange,
     small,
+    disabled,
 }: {
     value?: number | null | "";
     onChange: (value: number | null) => void;
     small?: boolean;
+    disabled?: boolean;
 }) {
     return (
         <Select
+            disabled={disabled}
             value={value === null ? "null" : value}
             onChange={(e) => {
                 onChange(e.target.value === "null" ? null : Number(e.target.value));

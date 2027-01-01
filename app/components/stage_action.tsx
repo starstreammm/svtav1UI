@@ -11,18 +11,30 @@ export default function StageAction<T extends ApiWaiting | ApiFailed>({
     parts,
     lock,
     onSelect,
+    onRetryAll,
 }: {
     action: "Edit" | "Retry";
     parts: T[];
     lock?: (part: T) => string | null;
     onSelect: (part: T) => void;
+    onRetryAll?: (eligible: T[]) => void;
 }) {
     const icon = action === "Edit" ? <Edit /> : <Replay />;
     if (parts.length > 1) {
+        const eligible = parts.filter((part) => !lock?.(part));
         return (
-            <IconMenu label={action + " stage"} icon={icon} disabled={false}>
+            <IconMenu
+                label={onRetryAll ? "Retry" : action + " stage"}
+                icon={icon}
+                disabled={!eligible.length}
+                onDefault={onRetryAll ? () => onRetryAll(eligible) : undefined}
+            >
                 {parts.map((part) => (
-                    <MenuItem key={part.uid} disabled={!!lock?.(part)} onClick={() => onSelect(part)}>
+                    <MenuItem
+                        key={part.uid}
+                        disabled={!eligible.includes(part)}
+                        onClick={() => onSelect(part)}
+                    >
                         {action} {stageLabel(part)}
                     </MenuItem>
                 ))}

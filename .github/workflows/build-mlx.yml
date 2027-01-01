@@ -1,0 +1,59 @@
+name: Build MLX inference plugin for Apple silicon
+
+on:
+    push:
+        branches: [main]
+        paths:
+            - inference/mlx/**
+            - inference/build.sh
+            - inference/svt.h
+            - inference/download-mlx-metallib.sh
+            - .github/workflows/build-mlx.yml
+            - .github/actions/inference-cache/**
+    workflow_dispatch:
+        inputs:
+            revision:
+                description: Build missing caches for this commit, or leave blank to force a rebuild
+                type: string
+
+permissions:
+    contents: read
+
+jobs:
+    build:
+        runs-on: [self-hosted, macOS, ARM64]
+        concurrency: mlx-macos-arm64-${{ inputs.revision || github.sha }}
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  ref: ${{ inputs.revision || github.sha }}
+                  persist-credentials: false
+            - uses: ./.github/actions/inference-cache
+              id: cache
+              with:
+                  backend: mlx
+                  platform: macos-arm64
+                  force: ${{ github.event_name == 'workflow_dispatch' && !inputs.revision }}
+            - name: Build and package the MLX plugin and shader downloader
+              if: ${{ !steps.cache.outputs.matched-key }}
+              env:
+                  ARCHIVE: ${{ steps.cache.outputs.archive }}
+              run: |
+                  sh inference/build.sh mlx
+                  tar -czf "$ARCHIVE" -C inference/plugins libsvt_mlx.dylib \
+                      -C "$GITHUB_WORKSPACE/inference" download-mlx-metallib.sh
+            - uses: actions/cache/save@v6
+              if: ${{ !steps.cache.outputs.matched-key }}
+              with:
+                  path: &archive ${{ steps.cache.outputs.archive }}
+                  key: &key ${{ steps.cache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+                  enableCrossOsArchive: true
+            - name: Confirm the new cache is available
+              if: ${{ !steps.cache.outputs.matched-key }}
+              uses: actions/cache/restore@v6
+              with:
+                  path: *archive
+                  key: *key
+                  enableCrossOsArchive: true
+                  lookup-only: true
+                  fail-on-cache-miss: true

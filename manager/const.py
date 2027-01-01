@@ -3,7 +3,7 @@ from typing import Literal
 from pathlib import Path
 
 # Constants
-VERSION = "5.1.0"
+VERSION = "5.2.0"
 STAGING_NAME = re.compile(r"svt-[0-9a-f]{32}-[0-9]+\.part\.[^.]+")
 
 ImageSuffixs = [

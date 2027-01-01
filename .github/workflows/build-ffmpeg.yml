@@ -1,4 +1,4 @@
-name: Compile FFmpeg and FFprobe
+name: Build static FFmpeg and FFprobe for Linux
 
 on:
     workflow_dispatch:

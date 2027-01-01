@@ -1,6 +1,6 @@
 import { EditorDialog, EditorContent, EditorSettings } from "../editor_layout";
 import EditorActions, { TaskSettingsStatus } from "../editor_actions";
-import { Button, Typography, Paper } from "@mui/material";
+import { Typography } from "@mui/material";
 import { useMemo, useState, useRef } from "react";
 import { useNavigate } from "react-router";
 
@@ -10,15 +10,15 @@ import { mediaWorkerLock, useFunctionHealth, useHealthQuery } from "~/hooks/heal
 import { pushMsg } from "~/components/error_popout";
 import { useOutputDirectory } from "~/components/path_dialog";
 import WorkerSelector from "~/components/worker_selector";
-import { SettingItemFrame, SettingSwitch } from "~/components/settings/frame";
+import { SettingSwitch } from "~/components/settings/frame";
 import { OutputPolicy, PhotoSettings, RetrySetting } from "~/components/settings/transcode";
 import { useTaskSettings } from "~/hooks/settings";
 import { probeInputs, submitTask } from "../media";
 import FileSelector from "../file_selector";
 import { appendUniqueFiles, findDuplicatePath, isAvif } from "../file_paths";
 import { defaultStem, RenameActions } from "../rename";
-import OutputTitle from "../output_title";
-import ImageRotateDialog from "./rotate";
+import OutputIsland from "../output_title";
+import RotateSetting from "../rotate";
 
 export default function ImageInsertTaskDialog({
     retry_task,
@@ -44,7 +44,6 @@ export default function ImageInsertTaskDialog({
     );
     const requiredPaths = useMemo(() => new Set(retry_task?.input.map((file) => file.path)), [retry_task]);
     const [args, setArgs] = useState(initialTask?.args);
-    const [rotate, setRotate] = useState(false);
     const abortControllerRef = useRef<AbortController>(null);
 
     const [inserting, setInserting] = useState(false);
@@ -78,24 +77,24 @@ export default function ImageInsertTaskDialog({
             priority,
             edit_task?.uid,
             abortControllerRef.current.signal,
+            retry_task?.uid,
         ).then(
             () => {
-                if (edit_task) {
-                    pushMsg("Image task updated.", "success");
+                if (initialTask) {
+                    pushMsg(retry_task ? "New photo task queued." : "Image task updated.", "success");
                     onClose();
                     return;
                 }
                 pushMsg(`Image task with ${files.length} images inserted successfully.`, "success");
                 onClose();
-                if (retry_task) navigate("/failed");
-                else navigate("/dashboard");
+                navigate("/dashboard");
             },
             () => setInserting(false),
         );
     };
 
     const cancel =
-        edit_task && inserting
+        initialTask && inserting
             ? undefined
             : () => {
                   abortControllerRef.current?.abort();
@@ -103,7 +102,10 @@ export default function ImageInsertTaskDialog({
               };
 
     return (
-        <EditorDialog title={edit_task ? "Edit Task" : "Add Photo Task(s)"} onClose={cancel}>
+        <EditorDialog
+            title={edit_task ? "Edit task" : retry_task ? "Retry photos" : "Add photo task(s)"}
+            onClose={cancel}
+        >
             <EditorContent layout="photo">
                 <FileSelector
                     type="image"
@@ -122,29 +124,27 @@ export default function ImageInsertTaskDialog({
                     }}
                     onAddNewCancel={() => abortControllerRef.current?.abort()}
                 />
-                <Paper className="island">
-                    <OutputTitle directory={directory}>
-                        <RenameActions
-                            getNames={() => files.map((file) => file.output_name)}
-                            onRename={(names) =>
-                                applyPhotoEdits(
-                                    files.map((file, index) => ({
-                                        ...file,
-                                        output_name: names[index] ?? file.output_name,
-                                    })),
-                                )
-                            }
-                            onReset={() =>
-                                applyPhotoEdits(
-                                    files.map((file) => ({
-                                        ...file,
-                                        output_name: defaultStem(file.path),
-                                    })),
-                                )
-                            }
-                        />
-                    </OutputTitle>
-                </Paper>
+                <OutputIsland directory={directory}>
+                    <RenameActions
+                        getNames={() => files.map((file) => file.output_name)}
+                        onRename={(names) =>
+                            applyPhotoEdits(
+                                files.map((file, index) => ({
+                                    ...file,
+                                    output_name: names[index] ?? file.output_name,
+                                })),
+                            )
+                        }
+                        onReset={() =>
+                            applyPhotoEdits(
+                                files.map((file) => ({
+                                    ...file,
+                                    output_name: defaultStem(file.path),
+                                })),
+                            )
+                        }
+                    />
+                </OutputIsland>
                 <EditorSettings>
                     <WorkerSelector
                         kind="photo"
@@ -167,22 +167,22 @@ export default function ImageInsertTaskDialog({
                             setSettings({ ...settings, ...args });
                         }}
                     />
-                    {rotate && (
-                        <ImageRotateDialog
-                            images={files}
-                            setImages={applyPhotoEdits}
-                            onClose={() => setRotate(false)}
-                        />
-                    )}
-                    <SettingItemFrame title="Rotate" desc="Rotate the image.">
-                        <Button variant="contained" onClick={() => setRotate(true)}>
-                            Open Rotate Dialog
-                        </Button>
-                    </SettingItemFrame>
+                    <RotateSetting
+                        kind="Image"
+                        files={files}
+                        onApply={(rotations) =>
+                            setFiles((current) =>
+                                current.map((file) => {
+                                    const rotate = rotations.get(file.path);
+                                    return rotate === undefined ? file : { ...file, rotate };
+                                }),
+                            )
+                        }
+                    />
                 </EditorSettings>
             </EditorContent>
             <EditorActions
-                editing={!!edit_task}
+                action={edit_task ? "Save" : retry_task ? "Retry" : "Insert"}
                 busy={inserting}
                 canSubmit={canSubmit}
                 lock={lock}

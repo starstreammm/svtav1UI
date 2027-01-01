@@ -13,7 +13,7 @@ The WebUI is a client-rendered React Router app. [routes.ts](../app/routes.ts) m
 | `App()` | Wraps the route outlet in Strict Mode, a shared QueryClient, MUI theme, snackbar provider and CSS baseline. |
 | `ErrorBoundary({error})` | Provides a specific 404 view, handles other route responses and shows exception details and stack in development. |
 | [theme.tsx](../app/theme.tsx) · `theme` | Configures Inter typography, class-based light/dark color schemes and selected navigation styling. [app.css](../app/app.css) supplies global styles. |
-| [appbar.tsx](../app/components/appbar.tsx) · `AppBarComponent()` | Watches manager health and controls notifications, the disconnection overlay and the theme. |
+| [appbar.tsx](../app/components/appbar.tsx) · `AppBarComponent()` | Links the WebUI version tag to the GitHub releases list. Watches manager health and controls notifications, the disconnection overlay and the theme. |
 | `changeThemeMode()` | Switches the saved scheme in relation to OS preference. |
 | [disconnect_backdrop.tsx](../app/components/disconnect_backdrop.tsx) · `DisconnectBackdrop({open})` | Covers the interface on health failure; polling continues and restores the current screen after recovery. |
 | [action_dialog.tsx](../app/components/action_dialog.tsx) · `ActionDialog(props)` | Wraps MUI Dialog. Plain Enter clicks an enabled `button[data-dialog-confirm]` in the current dialog only. Respects prevented events, composition, modifiers, repeat, interactive controls and nested surfaces. MUI handles Escape. `ConfirmButton` is shared by device actions, task cancellation, output-name resets and history clearing. |
@@ -74,7 +74,7 @@ The WebUI is a client-rendered React Router app. [routes.ts](../app/routes.ts) m
 | Symbol | Responsibility |
 | --- | --- |
 | `formatBytes(bytes)` | Formats powers of 1024 with up to two decimal places using B through TB labels. |
-| `TaskInfoItemBase` | Renders label/value pairs with an optional typography variant. |
+| `FileIndex`, `CountTitle` | Render three-digit file positions and section titles with tabular counts. |
 | `TaskFields`, `TaskPath` | Show labeled values and full file paths with the filename emphasized. |
 | `MediaFiles`, `MediaInfo` | Show video and photo metadata. Batches have numbered, expandable files. Completed photos include size reduction relative to the corresponding input. |
 | `VideoArgsComponent` | Shows requested encoding, trim and subtitle options. |

@@ -94,7 +94,7 @@ export function SettingTitleFrame({
     reset,
     children,
 }: {
-    title: string;
+    title: React.ReactNode;
     summary?: React.ReactNode;
     reset?: () => void;
     children?: React.ReactNode;

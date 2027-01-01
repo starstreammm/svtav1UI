@@ -1,6 +1,5 @@
 import { EditorDialog, EditorContent } from "../editor_layout";
 import EditorActions, { TaskSettingsStatus } from "../editor_actions";
-import { Paper } from "@mui/material";
 
 import { useRef, useState, useEffect, useMemo } from "react";
 import { useNavigate } from "react-router";
@@ -10,13 +9,17 @@ import { mediaWorkerLock, useFunctionHealth, useHealthQuery } from "~/hooks/heal
 import type { EditorProps, VideoResponse, VideoInsertConfig } from "../models";
 import { pushError, pushMsg } from "~/components/error_popout";
 import { useOutputDirectory } from "~/components/path_dialog";
-import { isValidDestination } from "~/components/select";
+import { isValidDestination, RotateSelector } from "~/components/select";
+import { SettingItemFrame } from "~/components/settings/frame";
 import { useTaskSettings } from "~/hooks/settings";
 import { fetchMultiTaskInfo, videoTaskLock, videoType } from "./function";
 import { probeInputs, submitTask } from "../media";
 import FileSelector from "../file_selector";
 import { appendUniqueFiles, findDuplicatePath } from "../file_paths";
-import { SingleOutput, MultiOutput } from "./output";
+import OutputIsland from "../output_title";
+import { RenameActions } from "../rename";
+import RotateSetting from "../rotate";
+import { OutputItem, type OutputItemRef } from "./output";
 import SettingsPart from "./settings";
 
 export default function VideoInsertTaskDialog({
@@ -30,7 +33,6 @@ export default function VideoInsertTaskDialog({
     const health = useFunctionHealth();
     const { data } = useHealthQuery(false);
     const initialTask = edit_task ?? retry_task;
-    const retryUid = retry_task?.linked ? retry_task.uid : undefined;
     const subtitlesOnly = initialTask ? !initialTask.type.includes("video") : startWithSubtitlesOnly;
 
     const { settings, setSettings, isError, refetchDefaults } = useTaskSettings(initialTask?.settings);
@@ -42,7 +44,6 @@ export default function VideoInsertTaskDialog({
         multi_in_one: (initialTask?.input.length ?? 0) > 1,
         only_subtitle: subtitlesOnly,
         allow_av1: subtitlesOnly || initialTask?.input.some((file) => file.codec === "av1") === true,
-        rotate: initialTask?.args.rotate ?? null,
         subtitle: initialTask?.args.subtitle ?? (subtitlesOnly ? null : undefined),
         tran: initialTask?.args.tran ?? null,
         tran_inmediate: initialTask?.args.tran_inmediate ?? false,
@@ -63,7 +64,7 @@ export default function VideoInsertTaskDialog({
     const [loadingMultiArgs, setLoadingMultiArgs] = useState(false);
     const [inserting, setInserting] = useState(false);
     const abortControllerRef = useRef<AbortController>(null);
-    const outputRef = useRef<() => Record<string, string>>(null);
+    const outputs = useRef(new Map<string, OutputItemRef>());
 
     useEffect(() => {
         if (!config.multi_in_one) return;
@@ -88,6 +89,7 @@ export default function VideoInsertTaskDialog({
                 if (active) {
                     setMultiTaskArgs((prev) => ({
                         ...args,
+                        rotate: prev ? prev.rotate : args.rotate,
                         subtitle: prev?.subtitle ?? files[0].args.subtitle,
                         tran: prev?.tran ?? files[0].args.tran,
                         tran_inmediate: prev?.tran_inmediate ?? files[0].args.tran_inmediate,
@@ -111,12 +113,14 @@ export default function VideoInsertTaskDialog({
             ? [multiTaskArgs]
             : []
         : files.map((file) => file.args);
-    const editArgs = (edit_task || retryUid) && taskArgs[0];
-    // Linked subtitles keep the combined submission's output base, even on retry.
-    const outputTask = config.only_subtitle && !initialTask?.linked ? undefined : initialTask;
+    const editArgs = initialTask && taskArgs[0];
+    const fixedStage = !!retry_task || !!edit_task?.linked;
+    // Retries and linked subtitles keep the saved output base.
+    const outputTask = config.only_subtitle && !fixedStage ? undefined : initialTask;
     const llmWorkerId = config.llm_worker_id ?? data?.llm_default;
     const llmWorker = data?.llm_workers.find((worker) => worker.id === llmWorkerId);
     const hasSubtitles = taskArgs.some((args) => !!args.subtitle);
+    const hasTranslation = taskArgs.some((args) => !!args.tran);
     const pipeline = (args: VideoTranscodeArgs) => ({
         type: videoType(args, config.only_subtitle),
         transcode_worker_id: config.only_subtitle ? null : config.transcode_worker_id,
@@ -127,8 +131,8 @@ export default function VideoInsertTaskDialog({
         (args) => args.tran && (!args.subtitle || !isValidDestination([args.subtitle], args.tran)),
     );
     const lock =
-        initialTask?.linked && !subtitlesOnly && hasSubtitles
-            ? "Edit subtitles on the separate subtitle stage."
+        fixedStage && !subtitlesOnly && hasSubtitles
+            ? "This video stage cannot include subtitles."
             : config.subtitle !== undefined && taskArgs.length > 0 && !hasSubtitles
               ? "Select a subtitle language."
               : invalidTranslation
@@ -141,7 +145,7 @@ export default function VideoInsertTaskDialog({
                   (hasSubtitles
                       ? mediaWorkerLock(data?.media_workers, "whisper", config.whisper_worker_id)
                       : null) ??
-                  (taskArgs.some((args) => args.tran) && !llmWorker ? "Choose an LLM worker." : null));
+                  (hasTranslation && !llmWorker ? "Choose an LLM worker." : null));
     const canSubmit =
         (config.only_subtitle || !!directory.value) &&
         files.length > 0 &&
@@ -152,20 +156,14 @@ export default function VideoInsertTaskDialog({
     const onCommit = () => {
         if (!canSubmit) return;
         setInserting(true);
-        const output_path = outputRef.current?.();
-        if (!output_path) {
-            setInserting(false);
-            pushError("Output path is not set or not tasks to insert.");
-            return;
-        }
         const onEnd = () => {
             setInserting(false);
-            if (!edit_task) navigate(retry_task ? "/failed" : "/dashboard");
+            if (!initialTask) navigate("/dashboard");
             onClose();
         };
 
-        if (edit_task || retryUid || config.multi_in_one) {
-            const output = config.multi_in_one ? output_path["path"] : output_path[files[0].info.path];
+        if (initialTask || config.multi_in_one) {
+            const output = outputs.current.get(files[0].info.path)?.get();
             if (!output) {
                 setInserting(false);
                 pushError("Output path is not set.");
@@ -182,14 +180,16 @@ export default function VideoInsertTaskDialog({
                 config.priority,
                 edit_task?.uid,
                 undefined,
-                retryUid,
+                retry_task?.uid,
             ).then(
                 () => {
                     pushMsg(
                         edit_task
                             ? "Video task updated."
-                            : retryUid
-                              ? "Stage requeued."
+                            : retry_task
+                              ? subtitlesOnly
+                                  ? "New subtitle task queued."
+                                  : "New video task queued."
                               : "Inserted multi-input task successfully.",
                         "success",
                     );
@@ -200,7 +200,7 @@ export default function VideoInsertTaskDialog({
         } else {
             Promise.allSettled(
                 files.map(async (file) => {
-                    const output = output_path[file.info.path];
+                    const output = outputs.current.get(file.info.path)?.get();
                     if (!output) {
                         const message = "Output path is not set for file: " + file.info.path;
                         pushError(message);
@@ -238,6 +238,49 @@ export default function VideoInsertTaskDialog({
         }
     };
 
+    const mergedDuration = config.multi_in_one
+        ? files.reduce((total, file) => total + file.info.duration, 0)
+        : undefined;
+
+    function setMergedRotation(rotate: number | null) {
+        setMultiTaskArgs((args) => args && { ...args, rotate });
+    }
+
+    function applyRotations(rotations: Map<string, number | null>) {
+        setFiles((current) =>
+            current.map((file) => {
+                const rotate = rotations.get(file.info.path);
+                return rotate === undefined ? file : { ...file, args: { ...file.args, rotate } };
+            }),
+        );
+    }
+
+    const renderOutput = ({ info, args }: VideoResponse) => {
+        const merged = config.multi_in_one;
+        const outputArgs = merged ? multiTaskArgs : args;
+        if (!outputArgs) return "Checking compatibility…";
+        const useSavedName =
+            merged || (outputTask?.input.length === 1 && outputTask.input[0].path === info.path);
+        return (
+            <OutputItem
+                file={{ info, args: outputArgs }}
+                duration={mergedDuration ?? info.duration}
+                setArgs={(args) => {
+                    if (merged) setMultiTaskArgs(args);
+                    else setFiles((prev) => prev.map((item) => (item.info === info ? { info, args } : item)));
+                }}
+                retryOutput={useSavedName ? outputTask?.output : undefined}
+                maxBitrate={settings.max_bitrate_mb}
+                output={directory.value}
+                onlySubtitle={config.only_subtitle}
+                ref={(item) => {
+                    if (item) outputs.current.set(info.path, item);
+                    else outputs.current.delete(info.path);
+                }}
+            />
+        );
+    };
+
     const cancel = inserting
         ? undefined
         : () => {
@@ -245,20 +288,24 @@ export default function VideoInsertTaskDialog({
               onCancel();
           };
 
-    const retryTitle = subtitlesOnly ? "Retry Subtitle" : "Retry Video";
-    const title = edit_task ? "Edit Task" : retryUid ? retryTitle : "Add Video Task(s)";
+    const retryTitle = subtitlesOnly ? "Retry subtitle" : "Retry video";
+    const title = edit_task ? "Edit task" : retry_task ? retryTitle : "Add video task(s)";
     return (
         <EditorDialog title={title} onClose={cancel}>
             <EditorContent layout="video">
                 <FileSelector
                     type="video"
-                    locked={!!edit_task || !!retryUid}
+                    locked={!!initialTask}
                     duplicatePath={duplicatePath}
                     disable_remove={retry_task ? retry_task.input.length : 0}
                     config={config}
                     setConfig={setConfig}
                     files={allFiles}
                     visibleVideos={files}
+                    mergedArgs={multiTaskArgs}
+                    mergedDuration={mergedDuration}
+                    maxBitrate={settings.max_bitrate_mb}
+                    renderOutput={renderOutput}
                     setFiles={setFiles}
                     onInsert={async (paths) => {
                         abortControllerRef.current = new AbortController();
@@ -278,37 +325,53 @@ export default function VideoInsertTaskDialog({
                     }}
                     onAddNewCancel={() => abortControllerRef.current?.abort()}
                 />
-                <Paper className="island">
-                    {config.multi_in_one ? (
-                        multiTaskArgs &&
-                        files.length > 0 && (
-                            <MultiOutput
-                                directory={directory}
-                                files={files}
-                                args={multiTaskArgs}
-                                setArgs={setMultiTaskArgs}
-                                retryOutput={outputTask?.output}
-                                onlySubtitle={config.only_subtitle}
-                                settings={settings}
-                                ref={outputRef}
-                            />
-                        )
-                    ) : (
-                        <SingleOutput
-                            directory={directory}
-                            retryTask={outputTask}
-                            files={files}
-                            setFiles={setFiles}
-                            settings={settings}
-                            onlySubtitle={config.only_subtitle}
-                            ref={outputRef}
+                <OutputIsland
+                    directory={config.only_subtitle ? null : directory}
+                    mergedOutput={config.multi_in_one && files.length > 0 && renderOutput(files[0])}
+                >
+                    {!config.multi_in_one && (
+                        <RenameActions
+                            getNames={() =>
+                                files.map(({ info }) => {
+                                    const item = outputs.current.get(info.path);
+                                    if (!item) throw new Error(`Output for ${info.path} is not ready.`);
+                                    return item.name;
+                                })
+                            }
+                            onRename={(names) =>
+                                names.forEach((name, index) =>
+                                    outputs.current.get(files[index].info.path)?.setName(name),
+                                )
+                            }
+                            onReset={() => outputs.current.forEach((item) => item.reset())}
                         />
                     )}
-                </Paper>
+                </OutputIsland>
                 <SettingsPart
-                    linked={initialTask?.linked}
+                    rotation={
+                        config.multi_in_one ? (
+                            <SettingItemFrame title="Rotate" desc="Rotate the merged video.">
+                                <RotateSelector
+                                    value={multiTaskArgs?.rotate ?? null}
+                                    disabled={!multiTaskArgs || loadingMultiArgs}
+                                    onChange={setMergedRotation}
+                                />
+                            </SettingItemFrame>
+                        ) : (
+                            <RotateSetting
+                                kind="Video"
+                                files={files.map(({ info, args }) => ({
+                                    path: info.path,
+                                    rotate: args.rotate,
+                                }))}
+                                onApply={applyRotations}
+                            />
+                        )
+                    }
+                    linked={fixedStage}
                     llmWorker={llmWorker}
                     hasSubtitles={hasSubtitles}
+                    hasTranslation={hasTranslation}
                     settings={settings}
                     setSettings={setSettings}
                     onReset={async (section) => {
@@ -317,6 +380,10 @@ export default function VideoInsertTaskDialog({
                         const { overwrite, delete_source, retry, crf, cpu_used, ...video } = result.data;
                         const defaults = section === "settings" ? { overwrite, delete_source, retry } : video;
                         setSettings((current) => ({ ...(current ?? settings), ...defaults }));
+                        if (section === "settings" && !config.only_subtitle) {
+                            if (config.multi_in_one) setMergedRotation(null);
+                            else applyRotations(new Map(files.map(({ info }) => [info.path, null])));
+                        }
                         return true;
                     }}
                     updateArgs={(update) => {
@@ -332,7 +399,6 @@ export default function VideoInsertTaskDialog({
                         editArgs
                             ? {
                                   ...config,
-                                  rotate: editArgs.rotate,
                                   subtitle:
                                       editArgs.subtitle ?? (config.subtitle === undefined ? undefined : null),
                                   tran: editArgs.tran,
@@ -344,8 +410,7 @@ export default function VideoInsertTaskDialog({
                 />
             </EditorContent>
             <EditorActions
-                editing={!!edit_task}
-                retrying={!!retryUid}
+                action={edit_task ? "Save" : retry_task ? "Retry" : "Insert"}
                 busy={inserting}
                 canSubmit={canSubmit}
                 lock={lock}

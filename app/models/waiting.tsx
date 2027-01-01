@@ -30,7 +30,9 @@ export interface Execution extends TaskSummary {
 
 interface WaitingBase extends TaskSummary {
     pending?: boolean;
-    estimated_finish: string | null;
+    eta: number | null;
+    estimated_finish: number | null;
+    earliest_finish?: number;
     planned_eta: number | null;
     error: string[];
 }

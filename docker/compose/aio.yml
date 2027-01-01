@@ -1,7 +1,7 @@
 services:
     aio:
         image: starstreammm/svtav1ui:aio
-        restart: unless-stopped
+        restart: on-failure
         ports:
             - "127.0.0.1:38889:38889"
             - "33300:33300"

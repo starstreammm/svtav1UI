@@ -198,7 +198,7 @@ class Fleet:
             if refresh:
                 log.debug("Renewing credentials for worker %s", device)
                 # A stop belongs only to the current connection, never a later run.
-                self.queue.detached.discard(device)
+                self.queue.stoppable.pop(device, None)
                 stop = self.stops.get(device)
                 if stop and not stop.done():
                     stop.set_result(False)
@@ -237,7 +237,7 @@ class Fleet:
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(error))
         device, timing = await self.authenticate(context)
         stop = self.stops.get(device)
-        if stop and not stop.done() and beat.background and not beat.offline:
+        if stop and not stop.done() and not beat.offline and (beat.can_stop or beat.background):
             # Do not finalize or assign work while waiting for shutdown.
             response = dict(stop=True, cancel=[], recheck=False, suspend=False, job=None)
             return StringValue(value=json.dumps(response | timing))

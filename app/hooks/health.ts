@@ -29,6 +29,8 @@ export interface MediaWorker extends Worker {
 
 interface HealthResponse {
     status: string;
+    closing: boolean;
+    manual_stop: string[];
     active: ("video" | "photo" | "whisper" | "llm")[];
     functions: FunctionHealth;
     media_workers: MediaWorker[];

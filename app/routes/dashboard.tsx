@@ -26,7 +26,7 @@ import type { ApiRunning } from "~/models/running";
 import type { TaskInfo } from "~/models/task";
 import { useNavigate } from "react-router";
 import { ConfirmButton } from "~/components/action_dialog";
-import { formatBytes, PhotoSummary, TaskFields, type TaskField } from "~/components/task_info";
+import { CountTitle, formatBytes, PhotoSummary, TaskFields, type TaskField } from "~/components/task_info";
 import { type FleetDevice, deviceName, useFleet, useFleetAction } from "~/hooks/fleet";
 import { duration, eta } from "~/models/duration";
 import { islandGap } from "~/theme";
@@ -90,7 +90,7 @@ function ProgressPanel({ task }: { task: ApiRunning }) {
                 direction="row"
                 sx={{ alignItems: "center", gap: 1, justifyContent: "space-between", flexWrap: "wrap" }}
             >
-                <Typography variant="body2" sx={{ fontWeight: 650 }}>
+                <Typography variant="body2" className="numeric" sx={{ fontWeight: 650 }}>
                     {task.detail || phases[phase]}
                 </Typography>
                 <Stack direction="row" sx={{ gap: 1, ml: "auto" }}>
@@ -166,7 +166,9 @@ function RunningTask({ task }: { task: ApiRunning }) {
                         ) : (
                             <>
                                 {task.inputs[0].split("/").pop()}
-                                {task.inputs.length > 1 && ` +${task.inputs.length - 1}`}
+                                {task.inputs.length > 1 && (
+                                    <span className="numeric"> +{task.inputs.length - 1}</span>
+                                )}
                             </>
                         )}
                     </Typography>
@@ -174,7 +176,10 @@ function RunningTask({ task }: { task: ApiRunning }) {
                         {task.worker_name} · {task.suspended ? "Paused" : phases[task.phase]}
                     </Typography>
                 </Box>
-                <Typography sx={{ mr: 5, fontSize: { xs: "1rem", sm: "1.25rem" }, fontWeight: 700 }}>
+                <Typography
+                    className="numeric"
+                    sx={{ mr: 5, fontSize: { xs: "1rem", sm: "1.25rem" }, fontWeight: 700 }}
+                >
                     {task.progress.toFixed(1)}%
                 </Typography>
                 <LinearProgress
@@ -189,10 +194,15 @@ function RunningTask({ task }: { task: ApiRunning }) {
                     sx={{ gridColumn: "1 / -1", gap: 1, alignItems: "center", flexWrap: "wrap" }}
                 >
                     <Chip size="small" variant="outlined" label={labels[task.kind]} />
-                    <Typography variant="caption" color="text.secondary" sx={{ mr: "auto" }}>
+                    <Typography
+                        variant="caption"
+                        className="numeric"
+                        color="text.secondary"
+                        sx={{ mr: "auto" }}
+                    >
                         #{task.uid}
                     </Typography>
-                    <Typography variant="caption">
+                    <Typography variant="caption" className="numeric">
                         {duration(task.elapsed)} elapsed · ETA {eta(task.eta)}
                     </Typography>
                 </Stack>
@@ -221,6 +231,25 @@ function RunningTask({ task }: { task: ApiRunning }) {
     );
 }
 
+function StatusCount({
+    to,
+    count,
+    label,
+    color,
+}: {
+    to: string;
+    count: number;
+    label: string;
+    color?: string;
+}) {
+    const navigate = useNavigate();
+    return (
+        <ButtonBase onClick={() => navigate(to)} sx={{ color }}>
+            <span className="numeric">{count}</span>&nbsp;{label}
+        </ButtonBase>
+    );
+}
+
 export default function Dashboard() {
     const navigate = useNavigate();
     const { data, isError } = useFleet<{
@@ -229,6 +258,7 @@ export default function Dashboard() {
         waiting: number;
         waiting_groups: number;
         waiting_llm: number;
+        completed: number;
         failed: number;
     }>("dashboard");
     if (isError) return <Alert severity="error">Could not refresh the dashboard.</Alert>;
@@ -245,19 +275,33 @@ export default function Dashboard() {
                     </Typography>
                     <Stack
                         direction="row"
-                        divider={<Divider flexItem orientation="vertical" />}
-                        spacing={{ xs: 1.5, md: 3 }}
+                        divider={
+                            <Divider
+                                flexItem
+                                orientation="vertical"
+                                sx={{ display: { xs: "none", sm: "block" } }}
+                            />
+                        }
+                        sx={{
+                            display: { xs: "grid", sm: "flex" },
+                            gridTemplateColumns: "repeat(2, 1fr)",
+                            gap: { xs: 1.5, md: 3 },
+                        }}
                     >
-                        <ButtonBase onClick={() => navigate("/waiting")}>
-                            {data.waiting_groups} waiting
-                        </ButtonBase>
-                        <ButtonBase onClick={() => navigate("/llm-waiting")}>{data.waiting_llm} translate</ButtonBase>
-                        <ButtonBase
-                            onClick={() => navigate("/failed")}
-                            sx={{ color: data.failed ? "error.main" : undefined }}
-                        >
-                            {data.failed} failed
-                        </ButtonBase>
+                        <StatusCount to="/waiting" count={data.waiting_groups} label="waiting" />
+                        <StatusCount to="/llm-waiting" count={data.waiting_llm} label="translate" />
+                        <StatusCount
+                            to="/completed"
+                            count={data.completed}
+                            label="completed"
+                            color="success.main"
+                        />
+                        <StatusCount
+                            to="/failed"
+                            count={data.failed}
+                            label="failed"
+                            color={data.failed > 0 ? "error.main" : "inherit"}
+                        />
                     </Stack>
                 </Stack>
             </Paper>
@@ -272,7 +316,7 @@ export default function Dashboard() {
                 <Stack sx={{ minWidth: 0, gap: 1.5 }}>
                     <Paper className="island" sx={{ p: 3 }}>
                         <Typography variant="h6" sx={{ fontWeight: 650 }}>
-                            Running tasks · {data.running.length}
+                            <CountTitle title="Running tasks" count={data.running.length} />
                         </Typography>
                         {!data.running.length && (
                             <Typography color="text.secondary" sx={{ py: 4 }}>
@@ -292,7 +336,7 @@ export default function Dashboard() {
                         sx={{ alignItems: "center", justifyContent: "space-between", gap: 1 }}
                     >
                         <Typography variant="h6" sx={{ fontWeight: 650 }}>
-                            Devices · {data.devices.length}
+                            <CountTitle title="Devices" count={data.devices.length} />
                         </Typography>
                         <Button variant="contained" onClick={() => navigate("/devices")}>
                             Manage devices

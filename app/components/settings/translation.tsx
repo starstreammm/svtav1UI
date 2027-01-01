@@ -1,4 +1,13 @@
-import { TextField } from "@mui/material";
+import {
+    Button,
+    DialogActions,
+    DialogContent,
+    DialogContentText,
+    DialogTitle,
+    TextField,
+} from "@mui/material";
+import { useState } from "react";
+import Dialog from "~/components/action_dialog";
 import type { TranslatorSettings } from "~/models/settings";
 import { SettingItemFrame } from "./frame";
 import { SettingSlider } from "./slider";
@@ -12,10 +21,32 @@ export default function TranslationFields({
     update: (settings: TranslatorSettings) => void;
     embedded?: boolean;
 }) {
+    const [warned, setWarned] = useState(false);
+    const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
+    const [invalidDraft, setInvalidDraft] = useState<string | null>(null);
+
+    function changePrompt(value: string) {
+        let prompt;
+        try {
+            prompt = JSON.parse(value);
+        } catch {
+            setInvalidDraft(value);
+            return;
+        }
+        if (!Array.isArray(prompt)) {
+            setInvalidDraft(value);
+            return;
+        }
+        setInvalidDraft(null);
+        update({ ...config, prompt });
+    }
+
+    const dismissWarning = () => setPendingPrompt(null);
+
     return (
         <>
             <SettingSlider
-                title="Max Tokens"
+                title="Max tokens"
                 value={config.max_tokens}
                 min={500}
                 max={32000}
@@ -23,7 +54,7 @@ export default function TranslationFields({
                 onChange={(value) => update({ ...config, max_tokens: value })}
             />
             <SettingSlider
-                title="Max Input Length (in Characters)"
+                title="Max input length (in characters)"
                 value={config.max_input}
                 min={30}
                 max={8000}
@@ -45,20 +76,46 @@ export default function TranslationFields({
                 <TextField
                     disabled={embedded}
                     multiline
-                    value={JSON.stringify(config.prompt, null, 4)}
-                    onChange={(e) => {
-                        try {
-                            const parsed = JSON.parse(e.target.value);
-                            if (Array.isArray(parsed)) {
-                                update({ ...config, prompt: parsed });
-                            }
-                        } catch {
-                            // Invalid JSON, do nothing
+                    value={invalidDraft ?? JSON.stringify(config.prompt, null, 4)}
+                    error={invalidDraft !== null}
+                    helperText={invalidDraft !== null && "Enter a JSON array. Changes haven’t been saved."}
+                    onBlur={() => setInvalidDraft(null)}
+                    onChange={(event) => {
+                        if (!warned) {
+                            setWarned(true);
+                            setPendingPrompt(event.target.value);
+                        } else {
+                            changePrompt(event.target.value);
                         }
                     }}
                     sx={{ width: "83%" }}
                 />
             </SettingItemFrame>
+            {pendingPrompt !== null && (
+                <Dialog open onClose={dismissWarning} maxWidth="xs">
+                    <DialogTitle>Change the translation prompt?</DialogTitle>
+                    <DialogContent>
+                        <DialogContentText>
+                            If you’re not sure how the prompt works, leave it unchanged. Changing it can cause
+                            the model to skip subtitles or return them in the wrong format.
+                        </DialogContentText>
+                    </DialogContent>
+                    <DialogActions>
+                        <Button autoFocus onClick={dismissWarning}>
+                            Cancel
+                        </Button>
+                        <Button
+                            variant="contained"
+                            onClick={() => {
+                                changePrompt(pendingPrompt);
+                                dismissWarning();
+                            }}
+                        >
+                            Continue editing
+                        </Button>
+                    </DialogActions>
+                </Dialog>
+            )}
         </>
     );
 }

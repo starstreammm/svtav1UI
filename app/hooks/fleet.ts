@@ -20,6 +20,7 @@ export interface Device {
     paused: boolean;
     deadline: number | null;
     background: boolean;
+    can_stop: boolean;
     online: boolean;
     last_contact: number;
     expires: number;

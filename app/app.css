@@ -100,6 +100,24 @@ main {
     font-variant-numeric: tabular-nums;
 }
 
+body .numeric,
+time,
+.task-start,
+.task-finish,
+.task-transfer,
+.task-count,
+.task-file-number,
+.task-identity,
+.task-fields dd,
+.MuiBadge-root .MuiBadge-badge,
+.MuiSlider-root .MuiSlider-valueLabel,
+input[type="number"],
+input[type="time"],
+input[type="datetime-local"] {
+    font-family: system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+}
+
 main .MuiLinearProgress-root {
     border-radius: 6px;
     height: 7px;

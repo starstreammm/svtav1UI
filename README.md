@@ -1,4 +1,24 @@
-# SVT-AV1 UI · v5
+
+
+<div align="center">
+  <img src="./public/icon.png" alt="structure" width="288" />
+  <br />
+  <h1>SVT-AV1 UI</h1>
+  <br />
+  <img alt="Node Current" src="https://img.shields.io/node/v/%40rolldown%2Fplugin-babel">
+  <img alt="Python Version" src="https://img.shields.io/badge/python-3.12%2B-blue">
+  <img alt="GitHub License" src="https://img.shields.io/github/license/starstreammm/svtav1UI">
+  <img alt="GitHub Release" src="https://img.shields.io/github/v/release/starstreammm/svtav1UI">
+  <img alt="GitHub Actions Workflow Status" src="https://img.shields.io/github/actions/workflow/status/starstreammm/svtav1UI/publish-release.yml?label=Release">
+  <br />
+  <img alt="GitHub forks" src="https://img.shields.io/github/forks/starstreammm/svtav1UI">
+	<img alt="GitHub Repo stars" src="https://img.shields.io/github/stars/starstreammm/svtav1UI">
+	<img alt="GitHub Issues or Pull Requests" src="https://img.shields.io/github/issues/starstreammm/svtav1UI">
+ </div>
+
+# Introduction
+
+## Installation
 
 **The published AIO and manager Docker images are the only officially supported ways to deploy the manager.** Running the Python manager from source is for [testing and debugging only](#local-manager-for-testing-and-debugging-only).
 
@@ -8,14 +28,14 @@ The React WebUI talks to one Python manager, which coordinates Rust workers over
 
 Choose **AIO** to start encoding on one host, or **manager** if all workers run separately. Both images include nginx, the WebUI, the manager and FFprobe. Both accept additional native or container workers.
 
-| Deployment | Docker Hub | GitHub Container Registry | Compose |
-| --- | --- | --- | --- |
-| Manager with one built-in FFmpeg worker | `starstreammm/svtav1ui:aio` | `ghcr.io/starstreammm/svtav1ui:aio` | [aio.yml](docker/compose/aio.yml) |
-| Manager with separate workers | `starstreammm/svtav1ui:manager` | `ghcr.io/starstreammm/svtav1ui:manager` | [manager.yml](docker/compose/manager.yml) |
+| Deployment                              | Docker Hub                      | GitHub Container Registry               | Compose                                   |
+| --------------------------------------- | ------------------------------- | --------------------------------------- | ----------------------------------------- |
+| Manager with one built-in FFmpeg worker | `starstreammm/svtav1ui:aio`     | `ghcr.io/starstreammm/svtav1ui:aio`     | [aio.yml](docker/compose/aio.yml)         |
+| Manager with separate workers           | `starstreammm/svtav1ui:manager` | `ghcr.io/starstreammm/svtav1ui:manager` | [manager.yml](docker/compose/manager.yml) |
 
 The [worker template](docker/compose/worker.yml) runs **only** an FFmpeg worker. Its images are `starstreammm/svtav1ui:worker` and `ghcr.io/starstreammm/svtav1ui:worker`. Each worker needs its own identity volume.
 
-Both registries use the same tags for Linux AMD64 and ARM64. `latest` aliases `aio`. To pin a release, append the full Git tag to the role, for example `manager-v5.1.0`. Prereleases receive versioned tags only. See [deployment and releases](docs/13_deployment.md) for volumes, upgrades and supported worker platforms. [Local manager runs](#local-manager-for-testing-and-debugging-only) are for testing and debugging only.
+Both registries use the same tags for Linux AMD64 and ARM64. `latest` aliases `aio`. To pin a release, append the full Git tag to the role, for example `manager-v5.2.0`. Prereleases receive versioned tags only. See [deployment and releases](docs/13_deployment.md) for volumes, upgrades and supported worker platforms. [Local manager runs](#local-manager-for-testing-and-debugging-only) are for testing and debugging only.
 
 ## Docker Compose
 
@@ -78,7 +98,9 @@ The manager writes `logs/manager.log` next to the queue database in the data vol
 
 Use one manager per database. The manager stores `queue-v9.sqlite3` and the private fleet CA `authority.pem` together in `/app/manager/data`. Compose uses `aio-data` for AIO and `manager-data` for the standalone manager. Back up the stopped manager's volume before upgrading. Keep it private and separate from shared media.
 
-**Upgrading to v5.1.0:** This first stable v5 release creates schema v9 from scratch. It does not patch or import prerelease databases, including RC3. Finish outstanding work, export device settings, record global settings and back up the stopped volumes. Start with a [fresh manager volume](docs/13_deployment.md#pairing-and-persistent-state), re-pair workers and restore settings. AIO also needs a fresh worker identity volume. Keep the old volumes for rollback.
+**Upgrading from v5.1.0:** Keep the same volumes. Back up the stopped services’ data, then [recreate the containers](docs/13_deployment.md#pairing-and-persistent-state) with the updated Compose templates. The new [restart policy](docs/13_deployment.md#container-shutdown) keeps services stopped after **Safe close**.
+
+**Upgrading from a v5 prerelease:** The manager creates schema v9 from scratch. It does not patch or import prerelease databases, including RC3. Finish outstanding work, export device settings, record global settings and back up the stopped volumes. Start with a [fresh manager volume](docs/13_deployment.md#pairing-and-persistent-state), re-pair workers and restore settings. AIO also needs a fresh worker identity volume. Keep the old volumes for rollback.
 
 ## Pair a worker
 
@@ -99,17 +121,17 @@ If the manager no longer has the worker record, the foreground worker prompts fo
 
 ### Worker CLI
 
-| Command | Behavior |
-| --- | --- |
-| `svt-worker --version` | Print the worker version. |
-| `svt-worker -h` or `svt-worker --help` | Show command help. |
-| `svt-worker state` | Read the last known connection state, host, IP, TLS and mTLS ports, UUID, expiry and last contact without connecting. |
-| `svt-worker reset` | Stop the worker first. Review the listed files and type `yes` to delete credentials and cached state in this worker’s data directory. Any other response cancels. |
-| `svt-worker run -d` | Start in the background using the saved host. |
-| `svt-worker run --debug` | Show connection, input check and task progress diagnostics on stderr. Also works with `pair` and `-d`. |
-| `svt-worker pair TOKEN` | Pair and run. Append `-d` to start in the background. |
-| `svt-worker pair TOKEN --port 43300,43301` | Use custom external gRPC ports: enrollment (TLS) first, control (mTLS) second. Both are saved for later use. Defaults: `33300,33301`. |
-| `svt-worker pair -` | Read the same token from stdin instead of putting it in shell history or process arguments. |
+| Command                                    | Behavior                                                                                                                                                          |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `svt-worker --version`                     | Print the worker version.                                                                                                                                         |
+| `svt-worker -h` or `svt-worker --help`     | Show command help.                                                                                                                                                |
+| `svt-worker state`                         | Read the last known connection state, host, IP, TLS and mTLS ports, UUID, expiry and last contact without connecting.                                             |
+| `svt-worker reset`                         | Stop the worker first. Review the listed files and type `yes` to delete credentials and cached state in this worker’s data directory. Any other response cancels. |
+| `svt-worker run -d`                        | Start in the background using the saved host.                                                                                                                     |
+| `svt-worker run --debug`                   | Show connection, input check and task progress diagnostics on stderr. Also works with `pair` and `-d`.                                                            |
+| `svt-worker pair TOKEN`                    | Pair and run. Append `-d` to start in the background.                                                                                                             |
+| `svt-worker pair TOKEN --port 43300,43301` | Use custom external gRPC ports: enrollment (TLS) first, control (mTLS) second. Both are saved for later use. Defaults: `33300,33301`.                             |
+| `svt-worker pair -`                        | Read the same token from stdin instead of putting it in shell history or process arguments.                                                                       |
 
 Worker logging is off unless you pass `--debug`. Workers never create log files. Background mode prints the process ID and inherits stderr only with `--debug`. The status cache (`svt-worker.state`) and process lock (`svt-worker.lock`) share the identity directory. Run only one worker per directory. The worker connects directly to the manager. Background mode leaves one worker process, with no local control server.
 
@@ -160,15 +182,21 @@ Include `MLX-LICENSE` when redistributing the downloaded shader. Use a GGUF file
 
 ## Task lifecycle
 
-Under **Add task**, choose **Video**, **Photo** or **Translate**. Video and Photo require an active worker. Translate only needs a configured LLM worker, even if it is offline. **Video** also opens for subtitle-only work when only Whisper is active. In the video editor, enable **Subtitles**, choose a source language and optionally a translation language. Turn on **Generate Subtitles Only** to skip encoding and save subtitles beside the source video using its original name. Leave **Transcode worker** and **Whisper worker** on **Automatic** or choose a worker for each stage. Encoding and recognition enter the queue separately and can run in parallel. Translation needs the original SRT, not the finished video. Waiting, Completed and Failed each show one row per submission, with only the stages in that state. For example, Video can be completed while Subtitle is running and Translate is waiting. Hover over or click the filter icon to match any combination of Video, Photo, Subtitle and Translate tags. Select **All tasks** to reset. A linked translation stays with its waiting media stages. Once those leave Waiting, the translation appears in the separate translation queue.
+Under **Add task**, choose **Video**, **Photo** or **Translate**. Video and Photo require an active worker. Translate only needs a configured LLM worker, even if it is offline. **Video** also opens for subtitle-only work when only Whisper is active. In the video editor, enable **Subtitles**, choose a source language and optionally a translation language. Turn on **Generate subtitles only** to skip encoding and save subtitles beside the source video using its original name. Leave **Transcode worker** and **Whisper worker** on **Automatic** or choose a worker for each stage. Encoding and recognition enter the queue separately and can run in parallel. Translation needs the original SRT, not the finished video. Waiting, Completed and Failed each show one row per submission, with only the stages in that state. For example, Video can be completed while Subtitle is running and Translate is waiting. Hover over or click the filter icon to match any combination of Video, Photo, Subtitle and Translate tags. Select **All tasks** to reset. A linked translation stays with its waiting media stages. Once those leave Waiting, the translation appears in the separate translation queue.
 
-New video and photo tasks load the manager’s transcode defaults. Edits and retries start with the task’s saved settings. Changes in these editors apply to the task, not the defaults. **Batch Rename** previews output names for selected rows without renaming source files. See [task editors](docs/03_app_insert.md) for details.
+New video and photo tasks load the manager’s transcode defaults. Edits and retries start with the task’s saved settings. Changes in these editors apply to the task, not the defaults. **Batch rename** previews output names for selected rows without renaming source files. See [task editors](docs/03_app_insert.md) for details.
 
 Click a task row for full paths and worker details. On the dashboard, use the arrow next to the percentage for live progress and cancellation. Drag a waiting row to reorder it or use **Move to top**. Both waiting lists show the estimated local finish for the whole queue next to the title. A partial estimate covers only stages with known finish times. **System → Scroll to top** controls whether the list follows a task moved into first place. Completed and Failed show actual finish times. Deleting history does not delete files. Use **System → Hide folder prefixes** to shorten paths in the lists without changing worker mappings.
 
 Audio extraction and Whisper stay on one worker. FFmpeg and CPU recognition run serially. GPU or OpenVINO NPU recognition can overlap another encode only after extraction. A local worker finishes its planned media work before loading an LLM. It then translates all ready jobs assigned to it, reusing the model before returning to media. Virtual devices and the manager API can translate whenever their SRT is ready. The manager uses [duration estimates and online scheduling](docs/14_eta_scheduling.md); a dash means no timing estimate yet.
 
-Click **Pause** to suspend processing at the next heartbeat, or hover over it to choose **Pause after current work**. Virtual devices and workers running local LLM inference only support the latter option from the card. Click **Play** to resume. For workers started with `-d`, choose **More → Stop worker** and confirm to exit the process. Start it again on the worker host with `svt-worker run -d`; no new pairing is needed. Stop foreground workers with Ctrl+C. Only virtual devices use **Offline** and **Bring online**. Stopping a worker, taking a virtual device offline, losing contact (12 seconds) or restarting the manager returns unfinished tasks to waiting.
+Click **Pause** to suspend processing at the next heartbeat, or hover over it to choose **Pause after current work**. Virtual devices and workers running local LLM inference only support the latter option from the card. Click **Play** to resume.
+
+Use **Safe close** (the power icon beside the theme switch) to stop the whole fleet. After confirmation, no new tasks start. Suspended work resumes to finish, and waiting tasks stay queued. Each worker goes offline once its current work is saved. The manager exits after all workers and manager-side translations finish. The official containers stop on clean exit; use the [updated Compose restart policy](docs/13_deployment.md#container-shutdown) to keep them stopped.
+
+The power icon becomes **Cancel safe close**. You have at least three seconds before the first automatic stop. Canceling restores previous pause settings for workers still running. Restart workers that have already been told to exit separately (restart AIO for its built-in worker). If the header lists older workers without remote stop support, stop them manually once idle.
+
+On a **Device** card, choose **More → Offline** and confirm to stop the worker process. Unfinished tasks return to Waiting without using a retry. Pairing and settings are kept. To reconnect, run `svt-worker run` or `svt-worker run -d` on the worker host. Older workers support remote shutdown only with `-d`; use Ctrl+C for an older foreground worker. A container or service supervisor may restart the process automatically. Only virtual devices can be brought back with **More → Bring online**. Taking a virtual device offline, losing contact (12 seconds) or restarting the manager also returns unfinished tasks to Waiting.
 
 The alarm schedules a one-time pause in local time. The scheduler skips tasks expected to overrun it. At the alarm, no new work starts. The device stays online and pauses once all running tasks finish or you cancel them. Cancel instead sends work to Failed. Failed recognition leaves the video free to finish and keeps the source for retry.
 
@@ -176,7 +204,7 @@ On a device with local inference, choose **Pause → Pause LLM task until…** t
 
 Both controls block only **new model loads**. A loaded model keeps translating ready jobs until its queue drains and it unloads. Media tasks and API providers are unaffected. Upgrade the manager and local workers together for the final check at load time.
 
-Workers write temporary files named `svt-<lease>-<index>.part<suffix>` on shared storage. The manager checks outputs before publishing them and enforces overwrite policy. **Source deletion is on by default for video and photo jobs.** After deleting a source, the manager also removes its immediate folder if empty. To keep originals, turn off **Delete Source File** in **System** or in the task editor before submitting. For combined tasks, deletion waits for both video and original subtitles to publish. Translation reads the SRT and does not need the source video.
+Workers write temporary files named `svt-<lease>-<index>.part<suffix>` on shared storage. The manager checks outputs before publishing them and enforces overwrite policy. **Source deletion is on by default for video and photo jobs.** After deleting a source, the manager also removes its immediate folder if empty. To keep originals, turn off **Delete source file** in **System** or in the task editor before submitting. For combined tasks, deletion waits for both video and original subtitles to publish. Translation reads the SRT and does not need the source video.
 
 ## Local manager for testing and debugging only
 

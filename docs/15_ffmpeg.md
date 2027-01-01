@@ -2,13 +2,13 @@
 
 [Contents](00_app_overview.md) · [Deployment](13_deployment.md) · [Worker media](09_worker_media.md)
 
-The [FFmpeg workflow](../.github/workflows/ffmpeg.yml) runs [build-ffmpeg.sh](../docker/build-ffmpeg.sh) directly on `ubuntu-latest` (x86-64) and `ubuntu-26.04-arm` (AArch64). Each host compiles for its own CPU architecture. Neither Docker nor QEMU is involved in compilation.
+The [FFmpeg workflow](../.github/workflows/build-ffmpeg.yml) runs [build-ffmpeg.sh](../docker/build-ffmpeg.sh) directly on `ubuntu-latest` (x86-64) and `ubuntu-26.04-arm` (AArch64). Each host compiles for its own CPU architecture. Neither Docker nor QEMU is involved in compilation.
 
 ## GitHub Actions cache
 
-The [release workflow](../.github/workflows/publish.yml) looks up FFmpeg and FFprobe by Linux architecture and the hash of the tagged build script. On a miss it dispatches the FFmpeg workflow on the default branch with the tagged commit, then waits for the missing architecture(s) to finish. This makes the results reusable across tags, which cannot read one another's [tag-scoped caches](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache).
+The [release workflow](../.github/workflows/publish-release.yml) looks up FFmpeg and FFprobe by Linux architecture and the hash of the tagged build script. On a miss it dispatches the FFmpeg workflow on the default branch with the tagged commit, then waits for the missing architecture(s) to finish. This makes the results reusable across tags, which cannot read one another's [tag-scoped caches](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache).
 
-To refresh upstream sources without publishing a release, open **Actions → Compile FFmpeg and FFprobe → Run workflow** on the default branch. Leave the revision blank and select **both** (the default) or one architecture. Manual runs always recompile. Each build saves a new cache key because GitHub caches are immutable. Releases use the newest matching entry; older entries expire normally.
+To refresh upstream sources without publishing a release, open **Actions → Build static FFmpeg and FFprobe for Linux → Run workflow** on the default branch. Leave the revision blank and select **both** (the default) or one architecture. Manual runs always recompile. Each build saves a new cache key because GitHub caches are immutable. Releases use the newest matching entry; older entries expire normally.
 
 ## Build on Ubuntu 26.04
 

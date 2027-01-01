@@ -36,15 +36,15 @@ export default function WhisperSettingPage() {
                     step={0.01}
                 />
                 <SettingSlider
-                    title="Max Length of Segment"
-                    desc="The maximum length of each audio segment (in Characters)."
+                    title="Max length of segment"
+                    desc="The maximum length of each audio segment (in characters)."
                     value={config.max_length_segment}
                     onChange={(max_length_segment) => update({ ...config, max_length_segment })}
                     min={10}
                     max={100}
                 />
                 <SettingSlider
-                    title="No Speech Threshold"
+                    title="No speech threshold"
                     desc="The threshold for detecting no speech in an audio segment."
                     value={config.no_speech_threshold}
                     onChange={(no_speech_threshold) => update({ ...config, no_speech_threshold })}
@@ -53,7 +53,7 @@ export default function WhisperSettingPage() {
                     step={0.01}
                 />
                 <SettingSlider
-                    title="Entropy Threshold"
+                    title="Entropy threshold"
                     desc="The threshold for entropy in an audio segment."
                     value={config.entropy_thold}
                     onChange={(entropy_thold) => update({ ...config, entropy_thold })}
@@ -62,7 +62,7 @@ export default function WhisperSettingPage() {
                     step={0.1}
                 />
                 <SettingSlider
-                    title="Log Probability Threshold"
+                    title="Log probability threshold"
                     desc="The threshold for log probability in an audio segment."
                     value={config.logprob_thold}
                     onChange={(logprob_thold) => update({ ...config, logprob_thold })}
@@ -71,7 +71,7 @@ export default function WhisperSettingPage() {
                     step={0.1}
                 />
                 <SettingSlider
-                    title="Max Context"
+                    title="Max context"
                     desc="The maximum context length for the model."
                     value={config.max_context}
                     onChange={(max_context) => update({ ...config, max_context })}
@@ -85,15 +85,15 @@ export default function WhisperSettingPage() {
                     onChange={(suppress_nst) => update({ ...config, suppress_nst })}
                 />
                 <SettingSwitch
-                    title="No Fallback"
+                    title="No fallback"
                     desc="Enable or disable fallback to other models."
                     checked={config.no_fallback}
                     onChange={(no_fallback) => update({ ...config, no_fallback })}
                 />
             </SettingSection>
-            <SettingSection title="Voice Activity Detection (VAD)">
+            <SettingSection title="Voice activity detection (VAD)">
                 <SettingSlider
-                    title="Voice Speech Duration (s)"
+                    title="Voice speech duration (s)"
                     desc="The maximum duration of speech segments to be considered as a single voice segment."
                     value={config.voice_speech_duration}
                     onChange={(voice_speech_duration) => update({ ...config, voice_speech_duration })}
@@ -101,7 +101,7 @@ export default function WhisperSettingPage() {
                     max={300}
                 />
                 <SettingSlider
-                    title="Voice Minimum Silence Duration (ms)"
+                    title="Voice minimum silence duration (ms)"
                     desc="The minimum duration of silence to be considered as a single voice segment."
                     value={config.voice_minimum_silence_duration}
                     onChange={(voice_minimum_silence_duration) =>
@@ -111,7 +111,7 @@ export default function WhisperSettingPage() {
                     max={1000}
                 />
                 <SettingSlider
-                    title="Voice Threshold"
+                    title="Voice threshold"
                     desc="The threshold for voice activity detection."
                     value={config.voice_threshold}
                     onChange={(voice_threshold) => update({ ...config, voice_threshold })}

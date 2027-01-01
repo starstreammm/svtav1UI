@@ -3,7 +3,7 @@ import ExpandLessRoundedIcon from "@mui/icons-material/ExpandLessRounded";
 import ExpandMoreRoundedIcon from "@mui/icons-material/ExpandMoreRounded";
 import ReplayRoundedIcon from "@mui/icons-material/ReplayRounded";
 
-import { useState, type SetStateAction, type Dispatch } from "react";
+import { useState, type SetStateAction, type Dispatch, type ReactNode } from "react";
 
 import type { TranscodeSettings } from "~/models/settings";
 import type { VideoTranscodeArgs } from "~/models/task";
@@ -14,7 +14,7 @@ import { SettingItemFrame, SettingSwitch } from "~/components/settings/frame";
 import { BitrateSetting, OutputPolicy, RetrySetting, VideoSettings } from "~/components/settings/transcode";
 import { type LLMWorker, useFunctionHealth, useHealthQuery } from "~/hooks/health";
 import { NobarOverflow } from "~/components/frame";
-import { RotateSelector, LanguageSelector } from "~/components/select";
+import { LanguageSelector } from "~/components/select";
 import { islandGap } from "~/theme";
 import { IslandHeader } from "../editor_layout";
 
@@ -23,18 +23,22 @@ export default function SettingsPanel({
     settings,
     setSettings,
     onReset,
+    rotation,
     updateArgs,
     config,
     setConfig,
     llmWorker,
     hasSubtitles,
+    hasTranslation,
 }: {
     linked?: boolean;
     llmWorker?: LLMWorker;
     hasSubtitles: boolean;
+    hasTranslation: boolean;
     settings: TranscodeSettings;
     setSettings: (settings: TranscodeSettings) => void;
     onReset: (section: "settings" | "transcode") => Promise<boolean>;
+    rotation: ReactNode;
     config: VideoInsertConfig;
     setConfig: Dispatch<SetStateAction<VideoInsertConfig>>;
     updateArgs: (update: (args: VideoTranscodeArgs) => VideoTranscodeArgs) => void;
@@ -44,11 +48,6 @@ export default function SettingsPanel({
     const { data } = useHealthQuery(false);
     const generating = config.subtitle !== undefined || hasSubtitles;
     const subtitleLock = health.whisper;
-
-    const changeRotation = (rotate: number | null) => {
-        updateArgs((args) => (args.rotate === config.rotate ? { ...args, rotate } : args));
-        setConfig((current) => ({ ...current, rotate }));
-    };
 
     return (
         <NobarOverflow>
@@ -60,7 +59,6 @@ export default function SettingsPanel({
                                 aria-label="Reset settings"
                                 onClick={async () => {
                                     if (await onReset("settings")) {
-                                        if (!config.only_subtitle) changeRotation(null);
                                         setConfig((current) => ({ ...current, priority: false }));
                                     }
                                 }}
@@ -82,12 +80,7 @@ export default function SettingsPanel({
                     />
                     {!config.only_subtitle && (
                         <>
-                            <SettingItemFrame
-                                title="Rotate"
-                                desc="Rotate the video by the specified degrees."
-                            >
-                                <RotateSelector value={config.rotate} onChange={changeRotation} />
-                            </SettingItemFrame>
+                            {rotation}
                             <RetrySetting settings={settings} onChange={setSettings} editor="video" />
                         </>
                     )}
@@ -97,7 +90,7 @@ export default function SettingsPanel({
                         <Tooltip title={(generating ? health.video : subtitleLock) ?? ""}>
                             <span>
                                 <Switch
-                                    slotProps={{ input: { "aria-label": "Generate Subtitles" } }}
+                                    slotProps={{ input: { "aria-label": "Generate subtitles" } }}
                                     disabled={
                                         linked || (generating ? health.video !== null : subtitleLock !== null)
                                     }
@@ -125,7 +118,7 @@ export default function SettingsPanel({
                     </IslandHeader>
                     <Collapse in={generating} timeout="auto" unmountOnExit>
                         <SettingItemFrame
-                            title="Original Subtitles"
+                            title="Original subtitles"
                             desc="Language of the original audio track."
                         >
                             <LanguageSelector
@@ -152,45 +145,45 @@ export default function SettingsPanel({
                                 }}
                             />
                         </SettingItemFrame>
+                        {(hasSubtitles || config.subtitle) && (
+                            <WorkerSelector
+                                kind="whisper"
+                                workers={data?.media_workers}
+                                value={config.whisper_worker_id}
+                                onChange={(id) => setConfig({ ...config, whisper_worker_id: id })}
+                            />
+                        )}
                         {config.subtitle && (
-                            <>
-                                <WorkerSelector
-                                    kind="whisper"
-                                    workers={data?.media_workers}
-                                    value={config.whisper_worker_id}
-                                    onChange={(id) => setConfig({ ...config, whisper_worker_id: id })}
+                            <SettingItemFrame
+                                title="Translate subtitles"
+                                desc="Translate the generated subtitles to another language."
+                            >
+                                <LanguageSelector
+                                    kind="destination"
+                                    clearOnly={health.auto_translator !== null}
+                                    org={config.subtitle}
+                                    value={config.tran}
+                                    onChange={(value) => {
+                                        updateArgs((args) =>
+                                            args.tran === config.tran ? { ...args, tran: value } : args,
+                                        );
+                                        setConfig({ ...config, tran: value });
+                                    }}
                                 />
-                                <SettingItemFrame
-                                    title="Translate Subtitles"
-                                    desc="Translate the generated subtitles to another language."
-                                >
-                                    <LanguageSelector
-                                        kind="destination"
-                                        clearOnly={health.auto_translator !== null}
-                                        org={config.subtitle}
-                                        value={config.tran}
-                                        onChange={(value) => {
-                                            updateArgs((args) =>
-                                                args.tran === config.tran ? { ...args, tran: value } : args,
-                                            );
-                                            setConfig({ ...config, tran: value });
-                                        }}
-                                    />
-                                </SettingItemFrame>
-                                {config.tran && (
-                                    <WorkerSelector
-                                        kind="llm"
-                                        inline
-                                        title="LLM worker"
-                                        workers={data?.llm_workers ?? []}
-                                        worker={llmWorker}
-                                        onChange={(id) => setConfig({ ...config, llm_worker_id: id })}
-                                    />
-                                )}
-                            </>
+                            </SettingItemFrame>
+                        )}
+                        {(hasTranslation || config.tran) && (
+                            <WorkerSelector
+                                kind="llm"
+                                inline
+                                title="LLM worker"
+                                workers={data?.llm_workers ?? []}
+                                worker={llmWorker}
+                                onChange={(id) => setConfig({ ...config, llm_worker_id: id })}
+                            />
                         )}
                         <SettingSwitch
-                            title="Generate Subtitles Only"
+                            title="Generate subtitles only"
                             desc="Only generate subtitles without transcoding the video."
                             checked={config.only_subtitle}
                             disabled={
