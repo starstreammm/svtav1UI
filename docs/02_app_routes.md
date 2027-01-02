@@ -2,7 +2,7 @@
 
 [Contents](00_app_overview.md) · [Shared components](01_app_core.md) · [Task editors](03_app_insert.md) · [HTTP API](04_manager_http.md)
 
-These are browser routes from [routes.ts](../app/routes.ts), **not** manager endpoints. For example, `/waiting` displays data from `GET /web/task/waiting`. The dashboard polls every 833 ms to match the worker heartbeat. The device page polls every three seconds. Waiting queues poll every five seconds outside edits and dragging. History refreshes every five seconds and after changes.
+These are browser routes from [routes.ts](../app/routes.ts), **not** manager endpoints. The dashboard polls every 833 ms to match the worker heartbeat. The device page polls every three seconds. Only the open Waiting or Translations page subscribes to queue events. History refreshes every five seconds and after changes.
 
 ## Navigation
 
@@ -21,23 +21,23 @@ These are browser routes from [routes.ts](../app/routes.ts), **not** manager end
 - [DeviceInfoDialog and Abilities](../app/components/device_info_dialog.tsx) show hardware, software, raw tool output and capability badges. `Abilities` renders SVT-AV1, Whisper CPU/GPU/NPU and local backend badges from inventory, not the optional file-presence check. Whisper needs an ASR model and a local backend must be selected with a model path for its badge to use the primary color.
 - `Editor({device, onClose})` maintains a draft of one device's configuration. Click the name in the title to edit it. Blur saves only the name, defaulting to the hostname. `change(patch)` merges a configuration patch; [PrefixRules](../app/components/prefix_rules.tsx) edits and reorders mappings. Both paths accept typing or folder selection. Save requires nonempty find patterns and [mapping verification](07_fleet_protocol.md#mapping-checks) for new or changed rules. Errors leave the draft open. The first full configuration save enables dispatch; later edits preserve the pause state. [Import and Export](../app/components/device_settings_files.tsx) read and download JSON drafts locally for either device type. Import requires matching settings and does not save. Certificates, status and API keys are excluded.
 - **Installed tools** checks automatically once per setup dialog when the worker is online. After setup, **Device settings** shows a **Check** button instead. The last report controls the **Whisper models** and **Local inference** sections independently, including the list of installed backends. [PathField](../app/components/path_dialog.tsx) browses BIN/GGUF files on the selected worker. Local inference also accepts a model directory. The last selected folder is remembered per worker. Neither check saves the draft. The latest result is also under **Info** alongside the separate capability inventory.
-- `DeviceActions` handles settings, information, availability and deletion. **More → Offline** confirms worker exit and returns unfinished jobs to Waiting. Only virtual devices offer **Bring online**. [WorkerAvailability](../app/components/worker_availability.tsx) converts a local date and time into a Unix deadline for the pause alarm. [IconMenu](../app/components/icon_menu.tsx) provides the menu interactions.
+- `DeviceActions` handles settings, information, availability and deletion. **More → Offline** offers **After current work** or **Immediately**. The latter cleans temporary files and requeues unfinished jobs without spending a retry. **Cancel** has keyboard focus. Only virtual devices offer **Bring online**. [WorkerAvailability](../app/components/worker_availability.tsx) converts a local date and time into a Unix deadline for the pause alarm. [IconMenu](../app/components/icon_menu.tsx) provides the menu interactions.
 - On local LLM devices, **Pause → Pause LLM task until…** sets, edits or clears a one-time restriction. **Settings → LLM busy time** saves a daily window with the browser’s time zone. During that window, **Resume LLM task** skips the current occurrence and clears any overlapping one-time pause. The pause dialog then offers **Use saved busy time** to restore that occurrence. Neither restriction stops a loaded model or pauses media. Settings exports include the daily window but not temporary overrides.
 
 ## Waiting queues
 
 Waiting, Completed and Failed group stages by submission within each state. A group with only Translate left to wait appears in Translations instead of Waiting, even while it awaits subtitles. Once complete, the translation rejoins completed stages with the same group ID. Open a row to switch between stage details. Running stages stay separate.
 
-The [browser clock](../app/hooks/task_time.tsx) adds the forecast intervals to the current local time every second for the queue title, rows and open task dialog. This does not trigger extra requests.
+In both queues the [forecast clock](../app/hooks/task_time.tsx) anchors each row and its dialog to when that row’s forecast arrived. The title compares absolute finish times across rows. Times include seconds and use the browser’s 12/24-hour preference. The title and dialog show the date (for example, `Jan 2, 2027`); rows show a calendar-day offset only for later dates. The third line sums estimated execution time across waiting stages, excluding queue time. Pending translations show only **Awaiting subtitles** in place of the ETA.
 
-When only some parts of a waiting task have estimates, **Not earlier than** shows the earliest local date and time the whole task could finish. It uses the latest known stage finish or lower bound, so parallel stages are not added together. For unassigned stages with a known processing duration, it assumes an immediate start. A fully estimated row shows the latest projected finish instead. In Completed, the time above the arrow adds up only the stages already completed, even when they ran in parallel.
+When only some parts of a waiting task have estimates, **Not earlier than** shows the earliest local time the whole task could finish. It uses the latest known stage finish or lower bound, so parallel stages are not added together. For unassigned stages with a known processing duration, it assumes an immediate start. A fully estimated row shows the latest projected finish instead. In Completed, the time above the arrow adds up only the stages already completed, even when they ran in parallel.
 
 Waiting, Completed and Failed share a filter menu. Hover or click the filter icon to select any combination of Video, Photo, Subtitle and Translate. A row matches any selected tag, including linked subtitles on completed videos. **All tasks** clears the selection. Photo rows show the common input directory and file count.
 
 | Source | Functions and behavior |
 | --- | --- |
 | [waiting/index.tsx](../app/routes/waiting/index.tsx) · `/waiting` | `WaitingQueue` owns both lists. Both titles show the count and latest local finish across the full queue, independent of filters. A partial estimate excludes unknown finishes. A dash means no estimate is available. Visible positions start at `No.001` in each queue; actions still use UIDs. Click a row for details, drag to reorder, or use move-to-top, edit and delete. The projected finish includes queueing. |
-| `move(task, index)` | Resolve drag positions against the unfiltered list; send neighboring UIDs and reload the forecast. Move to top targets the whole queue. |
+| `move(task, index)` | Keep positions fixed during a drag, resolve them against the unfiltered list and send neighboring UIDs. The stream delivers the new order. Move to top targets the whole queue. |
 | [waiting/llm_index.tsx](../app/routes/waiting/llm_index.tsx) · `/llm-waiting` | Renders the same queue with source and target languages. |
 | [task_details.tsx](../app/components/task_details.tsx) | `TaskDetails` shows source files, destinations, output policy and task-specific settings. Running and failed rows reuse these islands. |
 
@@ -46,7 +46,7 @@ Waiting, Completed and Failed share a filter menu. Hover or click the filter ico
 | Symbol | Behavior |
 | --- | --- |
 | `ApiSort` | Group IDs for Waiting, stage IDs for Translations. Send the moved ID and optional preceding/following IDs (`last`, `next`). Omit a missing neighbor at a list edge. |
-| `fetchWaitingList(path)` | Requests `grouped=true` on both paths: `task/waiting` for groups with waiting media or `task/waiting/llm` for translation-only groups. |
+| `useWaitingList(translations)` | Opens one HTTP event stream for the mounted queue and closes it on exit. Each connection starts with that queue’s snapshot, then patches only changed groups and forecasts. |
 | `resortWaitingItem(sort)` | Posts neighbor IDs to the shared sort endpoint. |
 | `deleteWaitingItem(task)` | Deletes the row’s queued stages by UID. A translation awaiting publication has no separate action yet. |
 

@@ -75,7 +75,7 @@ The worker exclusively creates each file, writes the probe ID as UTF-8 and close
 
 **Settings → Check** sends `check: {id}` in the next heartbeat reply. The worker responds with `check: {id, presence: ToolPresence}` or `check: {id, error}`. The manager matches the authenticated device and request ID and times out after ten seconds. This check does not replace the full inventory or change dispatch.
 
-**More → Offline** sends `stop: true` instead of assigning work. The manager offers shutdown for workers reporting `can_stop: true` or `background: true` (older workers honor it only with `-d`). The worker cancels active jobs, sends an offline heartbeat and exits. A certificate refresh cancels a pending stop so it cannot affect a later run.
+**More → Offline** uses the same `stop: true` reply for both modes. **Immediately** sends it on the next heartbeat; **After current work** blocks new assignments but continues processing reports until all active jobs finish publication. The manager offers shutdown for workers reporting `can_stop: true` or `background: true` (older workers honor it only with `-d`). The worker cancels any remaining jobs, sends an offline heartbeat and exits. A certificate refresh cancels a pending stop so it cannot affect a later run.
 
 ## Worker model browsing
 

@@ -27,7 +27,7 @@ The WebUI is a client-rendered React Router app. [routes.ts](../app/routes.ts) m
 | [storage.tsx](../app/hooks/storage.tsx) · `useLocalStorage<T>(key, defaultValue)` | Returns `[state, setState]`. Reads a JSON preference from local storage and saves changes. |
 | [health.ts](../app/hooks/health.ts) · `FunctionHealth`, `HealthResponse` | FunctionHealth maps capabilities to null or a blocking message. HealthResponse includes manager status, the default translation worker ID and configured LLM workers. |
 | `useHealthQuery(poll=true)` | Queries `/web/health` under `["health"]`. Optional three-second polling, no retries or focus refetch. |
-| `useFunctionHealth(activeOnly=false)` | Reads health without starting another polling loop. Provides blocking messages during loading/errors and marks translation as checking during settings saves. The sidebar passes `true` to require an active encoder for Photo and either an active encoder or a Whisper worker for Video. Translate allows offline and paused LLM workers. |
+| `useFunctionHealth()` | Reads health without starting another polling loop. Provides blocking messages during loading/errors and marks translation as checking during settings saves. The sidebar and editors use configured capabilities, not live availability. Photo needs an encoder, Video needs an encoder or Whisper, and Translate needs an LLM worker. |
 | [fleet.ts](../app/hooks/fleet.ts) · `Rule`, `Device` | Rule describes a single path replacement. Device combines configuration, capabilities, presence, telemetry, pause and credential status. |
 | `VirtualDevice`, `FleetDevice`, `deviceName(device)` | A virtual device exposes its alias, provider URL, model and pause state. FleetDevice covers both device kinds. Physical workers without an alias use the inventory name. |
 | `useFleet<T>(path)` | Polls `dashboard` every 833 ms and `devices` every three seconds with query key `[path]` and a cancellation signal. |
@@ -55,6 +55,7 @@ The WebUI is a client-rendered React Router app. [routes.ts](../app/routes.ts) m
 [path_dialog.tsx](../app/components/path_dialog.tsx) shares one picker across task inputs, output directories, worker models and prefix rules. `PathField` allows manual input for models and prefixes. Prefix pickers browse manager or worker folders only, insert a trailing slash and do not change the saved task or model directories.
 
 - `PathDialog` displays every level from `/` in MUI Breadcrumbs. The small back arrow goes up one level. Opening, navigating, refreshing and retrying fetch a fresh listing from [the selected device](04_manager_http.md#filesystem-and-probing), without a query or HTTP cache.
+- Only output and prefix pickers let you confirm the folder shown in the breadcrumbs while its contents load. Task input and model pickers wait for the listing.
 - Choosing a file remembers its parent; choosing a folder remembers that folder. Navigating or canceling does not change the saved location. Only output pickers create directories; creation opens the new folder without selecting it.
 - `useOutputDirectory` uses the task destination for edits and retries. New tasks load the manager's saved output folder, with a separate choice for merged video. With no saved destination, select a folder before submitting.
 

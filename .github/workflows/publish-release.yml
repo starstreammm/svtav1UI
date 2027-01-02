@@ -32,14 +32,11 @@ jobs:
                   cache: npm
             - run: npm ci
             - run: npm run build
-            - name: Package WebUI
-              run: |
-                  mkdir release
-                  tar -czf "release/webui_$GITHUB_REF_NAME.tar.gz" -C build/client .
             - uses: actions/upload-artifact@v7
               with:
                   name: release-web
-                  path: release/*.tar.gz
+                  path: build/client/
+                  include-hidden-files: true
                   if-no-files-found: error
 
     worker:
@@ -75,7 +72,7 @@ jobs:
                   tar -czf "release/worker_${PLATFORM}_$GITHUB_REF_NAME.tar.gz" -C worker/target/release "$worker"
             - uses: actions/upload-artifact@v7
               with:
-                  name: release-${{ matrix.platform }}
+                  name: release-native-${{ matrix.platform }}
                   path: release/*.tar.gz
                   if-no-files-found: error
 
@@ -133,7 +130,7 @@ jobs:
                   mv "$ARCHIVE" "release/${ARCHIVE%.tar.gz}_$GITHUB_REF_NAME.tar.gz"
             - uses: actions/upload-artifact@v7
               with:
-                  name: release-${{ matrix.backend }}-${{ matrix.platform }}
+                  name: release-native-${{ matrix.backend }}-${{ matrix.platform }}
                   path: release/*.tar.gz
                   if-no-files-found: error
 
@@ -187,7 +184,11 @@ jobs:
             - uses: actions/checkout@v7
             - uses: actions/download-artifact@v8
               with:
-                  pattern: release-*
+                  name: release-web
+                  path: build/client
+            - uses: actions/download-artifact@v8
+              with:
+                  pattern: release-native-*
                   merge-multiple: true
                   path: release
             - uses: actions/cache/restore@v6
@@ -207,8 +208,6 @@ jobs:
             - name: Build all multi-platform images before publishing
               run: |
                   chmod 755 build/ffmpeg/{amd,arm}/{ffmpeg,ffprobe}
-                  mkdir -p build/client
-                  tar -xzf "release/webui_$GITHUB_REF_NAME.tar.gz" -C build/client
                   for arch in amd64 arm64; do
                       mkdir -p "build/worker/$arch"
                       tar -xzf "release/worker_linux-${arch}_$GITHUB_REF_NAME.tar.gz" -C "build/worker/$arch" svt-worker

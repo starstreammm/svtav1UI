@@ -15,7 +15,7 @@ When the user says “tag <version> and push” or makes an equivalent request, 
 
 1. Identify the previous release tag on the target branch, including prereleases. Review the commits and diff from that tag through the changes intended for this release.
 2. Replace [RELEASE_NOTES.md](docs/RELEASE_NOTES.md) with a `## Changes since <previous-tag>` heading and brief, user-facing bullets covering only this release. Highlight breaking changes and required upgrade steps. Do not append earlier notes, copy the commit log or list build artifacts. GitHub already lists the release assets.
-3. Commit the notes before creating the requested tag so the [publish workflow](.github/workflows/publish-release.yml) reads them from the tagged commit. Use the local `bash release.sh` helper to push and wait for publication on the release Mac. It pushes all pending tags, so check that only intended tags will be published.
+3. Commit the notes before creating the requested tag so the [publish workflow](.github/workflows/publish-release.yml) reads them from the tagged commit. Push the target branch and only the requested tag directly with Git. Do not use a local release script.
 
 ## Where changes belong
 

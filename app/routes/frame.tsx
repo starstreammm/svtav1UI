@@ -60,14 +60,12 @@ export default function Home() {
     const [mobile, setMobile] = useState(false);
     const [insert, setInsert] = useState("");
     const close = () => setInsert("");
-    const health = useFunctionHealth(true);
+    const health = useFunctionHealth();
     const options = [
         [
             "Video",
             Movie,
-            health.video && health.whisper
-                ? (health.ffmpeg ?? "Activate an SVT-AV1 or Whisper worker.")
-                : null,
+            health.video && health.whisper ? (health.ffmpeg ?? "Set up an SVT-AV1 or Whisper worker.") : null,
         ],
         ["Photo", Photo, health.image],
         ["Translate", Translate, health.translator],

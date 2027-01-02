@@ -108,7 +108,8 @@ export function SettingTitleFrame({
                 justifyContent: "space-between",
                 gap: 2,
                 alignItems: "center",
-                flexWrap: summary ? "nowrap" : "wrap",
+                flexWrap: "wrap",
+                containerType: summary ? "inline-size" : undefined,
             }}
         >
             <Typography

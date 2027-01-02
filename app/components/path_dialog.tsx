@@ -132,6 +132,7 @@ export default function PathDialog(props: DialogProps) {
     const deviceId = device?.id ?? "manager";
     const windows = device?.inventory.os.toLowerCase().includes("windows");
     const output = purpose === "output" || purpose === "multi-output";
+    const folderOnly = output || purpose === "prefix";
     const filter = props.purpose === "input" ? props.filter : device ? "model" : "";
     const [folder, setFolder] = useState<string | null>(() => {
         if (props.purpose === "input" || props.purpose === "model") return null;
@@ -196,8 +197,9 @@ export default function PathDialog(props: DialogProps) {
             ? props.allowFolder && path !== "/" && !/^\/[A-Za-z]:$/.test(path)
             : !(windows && path === "/");
 
+    const selectionReady = folderOnly ? folder !== null && !failed : listing !== null;
     const choose = async (file?: string) => {
-        if (!listing) return;
+        if (!selectionReady) return;
         if (purpose === "prefix") {
             onClose();
             onSelect(windows ? prefix.slice(1) : prefix);
@@ -215,7 +217,7 @@ export default function PathDialog(props: DialogProps) {
         // Worker settings use native drive paths, not the virtual drive-list root.
         const native = windows ? selected.slice(1) : selected;
         onClose();
-        onSelect(native, !file && purpose === "input" ? listing.file : undefined);
+        onSelect(native, !file && purpose === "input" ? listing?.file : undefined);
     };
 
     const create = async () => {
@@ -338,9 +340,7 @@ export default function PathDialog(props: DialogProps) {
                     ))}
                     {listing && !listing.dir.length && !listing.file.length && (
                         <Typography color="text.secondary">
-                            {output || purpose === "prefix"
-                                ? "No subfolders."
-                                : "No folders or matching files."}
+                            {folderOnly ? "No subfolders." : "No folders or matching files."}
                         </Typography>
                     )}
                 </List>
@@ -354,9 +354,9 @@ export default function PathDialog(props: DialogProps) {
                         variant="contained"
                         disabled={
                             busy ||
-                            !listing ||
+                            !selectionReady ||
                             newFolder !== null ||
-                            (purpose === "input" && !listing.file.length)
+                            (purpose === "input" && listing?.file.length === 0)
                         }
                         onClick={() => choose()}
                     >

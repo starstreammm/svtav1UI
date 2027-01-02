@@ -14,7 +14,7 @@ Under **Add task**, **Video** supports both encoding and subtitle recognition. A
 
 ## Shared input flow
 
-[EditorDialog, EditorContent and EditorSettings](../app/insert/editor_layout.tsx) lay out the task editors. Photos and video pair each input with its output in the left column (67%). The right column (33%) places the output folder and batch actions above settings. Translation splits Subtitles and Settings in the golden ratio, with Settings wider. The islands stack on narrow screens. [TaskEditor](../app/insert/task_editor.tsx) opens the matching editor for a waiting edit or failed retry.
+[EditorDialog, EditorContent and EditorSettings](../app/insert/editor_layout.tsx) lay out the task editors. For photos and video, the right column places the output folder and batch actions above settings. It uses 33% of the grid width, capped at 683px. The left column takes the remaining space and pairs each input with its output. Translation splits Subtitles and Settings in the golden ratio, with Settings wider. The islands stack on narrow screens. [TaskEditor](../app/insert/task_editor.tsx) opens the matching editor for a waiting edit or failed retry.
 
 [EditorActions](../app/insert/editor_actions.tsx) renders Cancel, the submit action, availability messages and the busy indicator. [RetryDialog](../app/routes/failed/dialog.tsx) keeps each stage editor mounted in a tab and shares one **Retry** action. Cancel and Escape discard drafts without submitting. Both are disabled while the manager processes an edit or retry. For new media tasks, `TaskSettingsStatus` shows loading or failure until [manager settings](02_app_routes.md#settings-helpers) are available.
 

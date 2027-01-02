@@ -62,10 +62,12 @@ function DeviceActions({ device, onSettings }: { device: FleetDevice; onSettings
     const [dialog, setDialog] = useState<"delete" | "power" | "info" | "llm" | null>(null);
     const close = () => setDialog(null);
     const base = "devices/" + device.id;
-    const blocked = device.virtual && device.offline;
-    const canStop = !device.virtual && device.online && device.can_stop;
+    const blocked = device.virtual && device.offline && !device.draining;
+    const canStop = device.virtual ? !blocked : device.online && device.can_stop;
     const canLoad = !device.virtual && Object.keys(device.inventory.plugins).length > 0;
-    const powerPath = base + (device.virtual ? "/offline?offline=true" : "/stop");
+    const powerPath = base + (device.virtual ? "/offline?offline=true&mode=" : "/stop?mode=");
+    const takeOffline = (mode: "drain" | "instant") =>
+        action.mutate({ path: powerPath + mode }, { onSettled: close });
     return (
         <Stack direction="row" sx={{ justifyContent: "flex-end", alignItems: "center", mt: "auto", pt: 1 }}>
             <IconMenu label="More" icon={<More />} disabled={action.isPending}>
@@ -97,54 +99,106 @@ function DeviceActions({ device, onSettings }: { device: FleetDevice; onSettings
                     Settings
                 </MenuItem>
             </IconMenu>
-            <PauseButton device={device} onPauseLLM={canLoad ? () => setDialog("llm") : undefined} />
+            {!device.draining && (
+                <PauseButton device={device} onPauseLLM={canLoad ? () => setDialog("llm") : undefined} />
+            )}
             {dialog === "llm" && <PauseTimeDialog device={device} llm onClose={close} />}
-            <WorkerAvailability device={device} />
+            {!device.draining && <WorkerAvailability device={device} />}
             <Tooltip title="Info">
                 <IconButton aria-label="Info" onClick={() => setDialog("info")}>
                     <Info />
                 </IconButton>
             </Tooltip>
             {dialog === "info" && <DeviceInfoDialog device={device} onClose={close} />}
-            {(dialog === "delete" || dialog === "power") && (
+            {dialog === "power" && (
+                <ActionDialog open onClose={action.isPending ? undefined : close} maxWidth="sm">
+                    <DialogTitle sx={{ overflowWrap: "anywhere" }}>
+                        Take {deviceName(device)} offline?
+                    </DialogTitle>
+                    <DialogContent>
+                        <Stack spacing={1.5}>
+                            <Typography>
+                                <strong>After current work:</strong> finish all active tasks and save their
+                                output. No new tasks will start.
+                            </Typography>
+                            <Typography>
+                                <strong>Immediately:</strong> stop unfinished tasks, delete their temporary
+                                files and return them to Waiting without using a retry.
+                            </Typography>
+                            <Typography variant="body2" color="text.secondary">
+                                {device.virtual ? (
+                                    "To reconnect, choose More → Bring online."
+                                ) : (
+                                    <>
+                                        Pairing and settings will be kept. To reconnect, run{" "}
+                                        <code>
+                                            {device.background ? "svt-worker run -d" : "svt-worker run"}
+                                        </code>{" "}
+                                        on that device.
+                                    </>
+                                )}
+                            </Typography>
+                        </Stack>
+                    </DialogContent>
+                    <DialogActions
+                        disableSpacing
+                        sx={{
+                            gap: 1,
+                            p: 2,
+                            flexDirection: { xs: "column-reverse", sm: "row" },
+                            alignItems: "stretch",
+                        }}
+                    >
+                        <Button
+                            sx={{ color: "text.secondary" }}
+                            disabled={!canStop || action.isPending}
+                            loading={action.isPending && action.variables?.path === powerPath + "instant"}
+                            onClick={() => takeOffline("instant")}
+                        >
+                            Immediately
+                        </Button>
+                        <Button
+                            variant="outlined"
+                            color="inherit"
+                            disabled={!canStop || device.draining || action.isPending}
+                            loading={action.isPending && action.variables?.path === powerPath + "drain"}
+                            onClick={() => takeOffline("drain")}
+                        >
+                            After current work
+                        </Button>
+                        <Button
+                            variant="contained"
+                            autoFocus
+                            data-dialog-confirm
+                            disabled={action.isPending}
+                            onClick={close}
+                        >
+                            Cancel
+                        </Button>
+                    </DialogActions>
+                </ActionDialog>
+            )}
+            {dialog === "delete" && (
                 <ActionDialog open onClose={action.isPending ? undefined : close}>
                     <DialogTitle>
-                        {dialog === "power"
-                            ? device.virtual
-                                ? "Take this virtual device offline and return unfinished tasks to the queue?"
-                                : `Take ${deviceName(device)} offline?`
-                            : device.virtual
-                              ? "Delete this virtual device and its saved API key?"
-                              : "Delete this worker and revoke its certificate?"}
+                        {device.virtual
+                            ? "Delete this virtual device and its saved API key?"
+                            : "Delete this worker and revoke its certificate?"}
                     </DialogTitle>
-                    {dialog === "power" && !device.virtual && (
-                        <DialogContent>
-                            The worker will exit and unfinished tasks will return to Waiting. Pairing and
-                            settings will be kept. To reconnect, run{" "}
-                            <code>{device.background ? "svt-worker run -d" : "svt-worker run"}</code> on that
-                            device.
-                        </DialogContent>
-                    )}
                     <DialogActions>
                         <Button disabled={action.isPending} onClick={close}>
                             Cancel
                         </Button>
                         <Button
                             variant="contained"
-                            color={dialog === "delete" ? "error" : "warning"}
-                            disabled={dialog === "power" && !device.virtual && !canStop}
+                            color="error"
                             loading={action.isPending}
                             data-dialog-confirm
                             onClick={() =>
-                                action.mutate(
-                                    dialog === "delete"
-                                        ? { path: base, method: "delete" }
-                                        : { path: powerPath },
-                                    { onSettled: close },
-                                )
+                                action.mutate({ path: base, method: "delete" }, { onSettled: close })
                             }
                         >
-                            {dialog === "delete" ? "Delete" : "Take offline"}
+                            Delete
                         </Button>
                     </DialogActions>
                 </ActionDialog>
@@ -225,7 +279,7 @@ function Editor({ device, onClose }: { device: Device; onClose: () => void }) {
             </DialogTitle>
             <DialogContent dividers inert={action.isPending}>
                 <Stack sx={{ gap: 2.5 }}>
-                    {device.paused && (
+                    {device.paused && !device.draining && (
                         <Alert severity="info">
                             {device.setup_pending
                                 ? "This worker is paused until you save its initial settings. Saving enables it to accept tasks."
@@ -660,6 +714,8 @@ export default function Devices() {
                             </Typography>
                             {!device.online ? (
                                 <Chip size="small" color="warning" label="Offline" />
+                            ) : device.draining ? (
+                                <Chip size="small" color="warning" label="Finishing current work" />
                             ) : !device.virtual && device.setup_pending ? (
                                 <Chip size="small" color="warning" label="Setup required" />
                             ) : !device.paused &&

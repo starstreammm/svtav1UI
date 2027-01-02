@@ -6,7 +6,7 @@
     margin-inline: auto;
     height: 100%;
     overflow: visible;
-    color: var(--mui-palette-secondary-main);
+    color: #ffc196;
 }
 
 .task-arrow[data-state="completed"] {
@@ -28,7 +28,8 @@
 
     .task-arrow-glow {
         display: inline;
-        filter: drop-shadow(0 0 2px currentColor) drop-shadow(0 0 3px currentColor);
+        filter: drop-shadow(0 0 2px currentColor)
+            drop-shadow(0 0 3px currentColor);
     }
 
     .task-arrow-trail {

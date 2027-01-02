@@ -32,7 +32,7 @@ import TaskArrow from "./task_arrow";
 import { CountTitle, PhotoSummary, TaskFields, type TaskField } from "./task_info";
 import Dialog from "./action_dialog";
 import { NoContent } from "./no_content";
-import { useTaskDate } from "~/hooks/task_time";
+import { formatFinish, taskTime, useTaskTime } from "~/hooks/task_time";
 import { Language } from "~/models/const";
 import { duration, eta, sumConsumed } from "~/models/duration";
 import type { ApiRunning } from "~/models/running";
@@ -165,26 +165,27 @@ export function TaskList<T extends Task>({
 }
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
-const timeFormat = new Intl.DateTimeFormat(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-});
 
 function TaskTime({ value, label }: { value: string | number | null; label: string }) {
-    const date = useTaskDate(value);
+    const { date, days } = useTaskTime(value);
     if (!date)
         return (
             <span title="Finish time unavailable" aria-label="Finish time unavailable">
                 —
             </span>
         );
-    const full = label + ": " + dateFormat.format(date) + " " + timeFormat.format(date);
+    const time = taskTime.format(date);
+    const history = typeof value === "string";
+    const full = label + ": " + (history ? dateFormat.format(date) + " " + time : formatFinish(date));
     return (
         <time dateTime={date.toISOString()} title={full} aria-label={full}>
-            <small>{dateFormat.format(date)}</small>
-            {timeFormat.format(date)}
+            {history && <small>{dateFormat.format(date)}</small>}
+            {time}
+            {days > 0 && (
+                <small className="task-days">
+                    + {days} {days === 1 ? "day" : "days"}
+                </small>
+            )}
         </time>
     );
 }
@@ -206,11 +207,13 @@ function queueNumber(position: number) {
 function rowTiming(parts: Task[]) {
     let latest: string | number | null = null;
     let partial = false;
+    let execution = 0;
     const consumed: string[] = [];
     for (const part of parts) {
         let finish: string | number | null;
         if ("estimated_finish" in part) {
             finish = part.estimated_finish;
+            execution += part.planned_eta ?? part.eta ?? 0;
             // A placed Whisper job can have an audio ETA but no recognition ETA.
             // Its requested translation gets a separate forecast only after publication.
             const missingPhase = part.type === "whisper" && part.device && !finish;
@@ -226,7 +229,7 @@ function rowTiming(parts: Task[]) {
         }
         if (finish && (!latest || finish > latest)) latest = finish;
     }
-    return { latest, partial, consumed };
+    return { latest, partial, execution, consumed };
 }
 
 export function TaskRow({
@@ -252,7 +255,8 @@ export function TaskRow({
     const parts = stages<Task>(task);
     const inputs = task.display.inputs;
     const outputs = parts.flatMap((part) => part.display.outputs);
-    const { latest, partial, consumed } = rowTiming(parts);
+    const { latest, partial, execution, consumed } = rowTiming(parts);
+    const finishLabel = partial && latest ? "Not earlier than" : "Estimated finish";
     const deleteLabel = completed
         ? "Delete from history"
         : parts.some((part) => "pending" in part && part.pending)
@@ -343,13 +347,15 @@ export function TaskRow({
                     <div className="task-finish">
                         {task.pending ? (
                             "Awaiting subtitles"
-                        ) : partial && latest ? (
-                            <>
-                                <small>Not earlier than</small>
-                                <TaskTime value={latest} label="Not earlier than" />
-                            </>
                         ) : (
-                            <TaskTime value={latest} label="Estimated finish" />
+                            <>
+                                <small>{finishLabel}</small>
+                                <TaskTime value={latest} label={finishLabel} />
+                                <small title="Estimated execution time">
+                                    {partial && execution > 0 && "≥ "}
+                                    {eta(execution)}
+                                </small>
+                            </>
                         )}
                     </div>
                 )}
@@ -421,7 +427,7 @@ export function TaskDialog({
     const waiting = "estimated_finish" in task;
     const completed = "finished_time" in task;
     const running = "phase" in task;
-    const finish = useTaskDate(
+    const { date: finish } = useTaskTime(
         running ? null : waiting ? task.estimated_finish : completed ? task.finished_time : task.time,
     );
     const facts: TaskField[] = [
@@ -436,7 +442,7 @@ export function TaskDialog({
     } else {
         facts.push([
             waiting ? "Estimated finish" : completed ? "Finished" : "Failed",
-            finish ? finish.toLocaleString() : "—",
+            finish ? (waiting ? formatFinish(finish) : finish.toLocaleString()) : "—",
         ]);
     }
     if (completed) facts.push(["Time spent", task.total_consumed]);

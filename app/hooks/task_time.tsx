@@ -1,20 +1,31 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext } from "react";
 
-const QueueTime = createContext<number | null>(null);
+export const ForecastTime = createContext(0);
 
-export function WaitingClock({ children }: { children: ReactNode }) {
-    const [now, setNow] = useState(Date.now);
-    useEffect(() => {
-        const timer = window.setInterval(() => setNow(Date.now()), 1000);
-        return () => window.clearInterval(timer);
-    }, []);
+const finishDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
+export const taskTime = new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+});
 
-    return <QueueTime value={now}>{children}</QueueTime>;
+export function formatFinishDate(date: Date) {
+    return finishDate.format(date);
 }
 
-// History records have fixed timestamps; waiting forecasts are seconds from now.
-export function useTaskDate(value: string | number | null) {
-    const now = useContext(QueueTime);
-    if (typeof value === "string") return new Date(value);
-    return value && now ? new Date(now + value * 1000) : null;
+export function formatFinish(date: Date) {
+    return `${formatFinishDate(date)} ${taskTime.format(date)}`;
+}
+
+// Compare local calendar dates, not elapsed 24-hour periods across midnight or DST.
+function calendarDay(date: Date) {
+    return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000;
+}
+
+export function useTaskTime(value: string | number | null) {
+    const fetchedAt = useContext(ForecastTime);
+    if (typeof value === "string") return { date: new Date(value), days: 0 };
+    if (!value || !fetchedAt) return { date: null, days: 0 };
+    const date = new Date(fetchedAt + value * 1000);
+    return { date, days: calendarDay(date) - calendarDay(new Date(fetchedAt)) };
 }

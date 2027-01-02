@@ -60,7 +60,7 @@ export function useHealthQuery(poll = true) {
     });
 }
 
-export function useFunctionHealth(activeOnly = false): FunctionHealth {
+export function useFunctionHealth(): FunctionHealth {
     const { data, isError } = useHealthQuery(false);
     const saving = useIsMutating({ mutationKey: ["translatorSettings"] });
     if (isError || !data?.functions) {
@@ -75,11 +75,6 @@ export function useFunctionHealth(activeOnly = false): FunctionHealth {
         };
     }
     const health = { ...data.functions };
-    if (activeOnly) {
-        if (!data.active.includes("video")) health.video ??= "Connect or resume an SVT-AV1 worker.";
-        if (!data.active.includes("photo")) health.image ??= "Connect or resume an SVT-AV1 worker.";
-        if (!data.active.includes("whisper")) health.whisper ??= "Connect or resume a Whisper worker.";
-    }
     if (saving) {
         health.translator = health.auto_translator = "Checking translator…";
     }

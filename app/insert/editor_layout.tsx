@@ -1,4 +1,10 @@
-import { Box, DialogContent, DialogTitle, Paper, Typography } from "@mui/material";
+import {
+    Box,
+    DialogContent,
+    DialogTitle,
+    Paper,
+    Typography,
+} from "@mui/material";
 import { useContext, type ReactNode } from "react";
 import Dialog from "~/components/action_dialog";
 import { NobarOverflow } from "~/components/frame";
@@ -19,10 +25,19 @@ export function EditorDialog({
         <Dialog
             open
             fullScreen
-            slotProps={{ paper: { sx: { bgcolor: "background.default", backgroundImage: "none" } } }}
+            slotProps={{
+                paper: {
+                    sx: {
+                        bgcolor: "background.default",
+                        backgroundImage: "none",
+                    },
+                },
+            }}
             onClose={onClose}
         >
-            <DialogTitle sx={{ fontWeight: "bold", fontSize: "h5.fontSize" }}>{title}</DialogTitle>
+            <DialogTitle sx={{ fontWeight: "bold", fontSize: "h5.fontSize" }}>
+                {title}
+            </DialogTitle>
             {children}
         </Dialog>
     );
@@ -42,10 +57,16 @@ export function EditorContent({
                     display: "grid",
                     gridTemplateColumns: {
                         xs: "minmax(0, 1fr)",
-                        md: layout === "translation" ? "1fr 1.618fr" : "67fr 33fr",
+                        md:
+                            layout === "translation"
+                                ? "1fr 1.618fr"
+                                : "minmax(0, 1fr) min(33%, 533px)",
                     },
                     gridTemplateRows: {
-                        md: layout === "translation" ? "minmax(0, 1fr)" : "auto minmax(10rem, 1fr)",
+                        md:
+                            layout === "translation"
+                                ? "minmax(0, 1fr)"
+                                : "auto minmax(10rem, 1fr)",
                     },
                     height: { md: "100%" },
                     gap: islandGap,
@@ -78,7 +99,13 @@ export function EditorSettings({ children }: { children: ReactNode }) {
     );
 }
 
-export function IslandHeader({ title, children }: { title: ReactNode; children?: ReactNode }) {
+export function IslandHeader({
+    title,
+    children,
+}: {
+    title: ReactNode;
+    children?: ReactNode;
+}) {
     return (
         <Box sx={{ flexShrink: 0, containerType: "inline-size" }}>
             <Box

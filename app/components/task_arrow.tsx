@@ -41,7 +41,7 @@ export default function TaskArrow({ state }: { state: "waiting" | "completed" | 
                             <stop offset="0%" stopColor="currentColor" stopOpacity="0" />
                             <stop offset="50%" stopColor="currentColor" stopOpacity="0.45" />
                             <stop offset="75%" stopColor="currentColor" />
-                            <stop offset="86%" stopColor="var(--mui-palette-secondary-light)" />
+                            <stop offset="86%" stopColor="#fff7e3" />
                             <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
                         </linearGradient>
                     </defs>

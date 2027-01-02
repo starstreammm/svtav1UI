@@ -6,7 +6,7 @@
 
 [The Python manager](../manager/eta.py) owns feature extraction, fitting, calibration, inference and progress smoothing. Workers report measurements, not predictions. The waiting API field `eta` is **processing time**, not a promised wall-clock completion time: it excludes queueing, verification and publication. It uses the smallest eligible estimate (configured workers if none are online). Combined submissions have separate video and recognition forecasts. Translation is estimated separately when its SRT becomes available.
 
-The waiting API returns `estimated_finish` as seconds until the current UID finishes under the same provisional placements used for dispatch, including remaining work and queued jobs on that lane. The WebUI adds this interval to the browser clock every second to display a local finish date and time. The manager forecasts both queues together and does not store a stale assignment. A blocked dependency, unavailable worker, missing phase estimate or unknown lane release can leave this interval null. Checks, publication and future child UIDs are not part of this forecast. The dashboard shows remaining time for the current lease, including pending recognition during audio extraction. Zero means unknown and displays as a dash.
+The waiting API returns `estimated_finish` as seconds until the current UID finishes under the same provisional placements used for dispatch, including remaining work and queued jobs on that lane. The WebUI adds this interval to the time the group’s forecast arrived. Updates to other groups do not move that finish. The manager plans both queues together because they can share workers, but streams changes only for the requested queue. A blocked dependency, unavailable worker, missing phase estimate or unknown lane release can leave this interval null. Checks, publication and future child UIDs are not part of this forecast. The dashboard shows remaining time for the current lease, including pending recognition during audio extraction. Zero means unknown and displays as a dash.
 
 ## History and training arguments
 
@@ -32,17 +32,18 @@ Each family needs **30 successful observations**. For photos, 30 timed images fr
 
 For each non-LLM family, use Normal–Normal updating on worker log residuals. With prior offset N(0, 0.25) and unit observation variance, the posterior mean is `sum(log(seconds / units) − prediction) / (4 + n)`. A worker with no samples gets zero correction. A successful observation updates the worker calibration between global fits.
 
-For **FFmpeg video encoding and audio extraction**, progress `p(t)` is output time divided by trimmed duration. The manager starts at `(0, 0)` and samples only when both progress and active phase time advance. Paused time is excluded. It measures the rate over the last 13 active seconds, interpolating progress linearly between samples at the window boundary. During startup it uses the shorter available interval.
+For **FFmpeg video encoding and audio extraction**, progress `p(t)` is output time divided by trimmed duration. The manager starts at `(0, 0)` and samples nondecreasing progress when active phase time advances. Stalls count toward the windows; pauses do not. Each rate uses linear interpolation at its window boundary and the available interval during startup.
 
 ```text
-w = min(13, t)
-window_rate = (p(t) − p(t − w)) / w
+rate(W) = (p(t) − p(t − w)) / w, where w = min(W, t)
+baseline = 0.13 × rate(13) + 0.87 × rate(130)
+predicted_finish = t + (1 − p(t)) / baseline
 α = 1 − exp(−Δt / 33)
-rate = previous_rate + α × (window_rate − previous_rate)
-remaining_seconds = (1 − p(t)) / rate
+finish = previous_finish + α × (predicted_finish − previous_finish)
+remaining_seconds = max(0, finish − t)
 ```
 
-The first measured window rate initializes the EMA. After that, Δt is the active time since the previous accepted sample, so the 33-second time constant does not depend on heartbeat frequency. Audio extraction adds the predicted Whisper duration to its remaining time.
+The first positive baseline initializes the smoothed finish to the predicted finish. Later updates use the active time since the previous prediction as Δt. A zero baseline provides no new prediction. At 100% the phase has no time left. Audio extraction adds the predicted Whisper duration to its remaining time.
 
 **Whisper** uses its progress percentage. For **photos**, the worker reports completed file count as a percentage and active time through that same file boundary. The manager divides the predicted seconds for completed images by the predicted task total, or uses the file count fraction if no estimate exists. Both phases smooth successive positive progress rates with fixed α = 0.30, starting with the first rate.
 

@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Body, FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from .const import VERSION
 from .fleet import Fleet
@@ -53,6 +53,7 @@ async def maintain_queue():
     log.info("All workers offline; exiting manager")
     app.state.safe_closed = True
     app.state.server.should_exit = True
+    queue.notify_waiting()
 
 
 @asynccontextmanager
@@ -124,17 +125,20 @@ async def health():
     now = time()
     active = set()
     supported = set()
+    pending_setup = {d["id"] for d in devices if d.get("setup_pending")}
     for worker in pool.values():
+        if worker["id"] in pending_setup:
+            continue
         supported.update(worker["kinds"])
         if worker["available"] and (not worker["deadline"] or worker["deadline"] > now):
             active.update(
                 worker["kinds"] - {"llm"} if worker.get("llm_blocked") else worker["kinds"]
             )
     probe = None if shutil.which("ffprobe") else "Install ffprobe on the manager."
-    media = None if "video" in supported else "Pair an SVT-AV1 worker."
+    media = None if "video" in supported else "Set up an SVT-AV1 worker."
     whisper = None if "whisper" in supported else "Configure a Whisper worker."
     workers = queue.llm_workers(devices, pool)
-    translation = None if workers else "No LLM worker connected."
+    translation = None if workers else "Configure an LLM worker."
     return {
         "status": "ok",
         "closing": queue.closing,
@@ -153,7 +157,7 @@ async def health():
                 kinds=sorted(pool[d["id"]]["kinds"] - {"llm"}),
             )
             for d in devices
-            if pool[d["id"]]["kinds"] - {"llm"}
+            if d["id"] not in pending_setup and pool[d["id"]]["kinds"] - {"llm"}
         ],
         "llm_workers": workers,
         "llm_default": queue.translator.default_worker_id,
@@ -185,6 +189,7 @@ async def cancel_close():
 @api.post("/health/recheck")
 async def recheck():
     queue.recheck.update(d["id"] for d in queue.devices())
+    queue.notify_waiting(forecast_only=True)
 
 
 @api.get("/settings/system")
@@ -301,6 +306,7 @@ async def rename_device(device: str, name: str = Body(embed=True)):
             (name.strip(), device),
         ).rowcount:
             raise HTTPException(404, "Unknown device")
+    queue.notify_waiting(forecast_only=True)
 
 
 async def check_mappings(device: str, challenges: dict[Path, str]):
@@ -467,6 +473,8 @@ async def confirm(device: str):
 async def pause(device: str, paused: bool, mode: Literal["instant", "drain"] = "drain"):
     if queue.closing:
         raise HTTPException(409, "Cancel safe close before changing pause state.")
+    if device in queue.draining:
+        raise HTTPException(409, "Worker is going offline after current work.")
     if queue.db.execute(
         "SELECT 1 FROM devices WHERE id=? AND paused=?", (device, SETUP_PENDING)
     ).fetchone():
@@ -510,12 +518,20 @@ async def pause_llm(
             queue.db.execute("UPDATE devices SET llm_skip=NULL WHERE id=?", (device,))
         else:
             queue.db.execute("UPDATE devices SET llm_paused_until=? WHERE id=?", (until, device))
+    queue.notify_waiting(forecast_only=True)
 
 
 @api.post("/devices/{device}/stop")
-async def stop_worker(device: str):
+async def stop_worker(device: str, mode: Literal["instant", "drain"] = "instant"):
     if not online_worker(device)["can_stop"]:
         raise HTTPException(409, "This worker does not support remote shutdown")
+    if mode == "drain":
+        with queue.db:
+            queue.db.execute("UPDATE devices SET deadline=NULL WHERE id=?", (device,))
+            queue.suspend_jobs(device, False)
+        queue.draining.add(device)
+        queue.refresh()
+        return
     try:
         stopped = await fleet.stop_worker(device)
     except asyncio.TimeoutError as error:
@@ -527,13 +543,13 @@ async def stop_worker(device: str):
 
 
 @api.post("/devices/{device}/offline")
-async def offline(device: str, offline: bool):
+async def offline(device: str, offline: bool, mode: Literal["instant", "drain"] = "instant"):
     with queue.db:
         if not queue.db.execute(
             "UPDATE virtual_devices SET offline=?,deadline=NULL WHERE id=?", (offline, device)
         ).rowcount:
             raise HTTPException(404, "Unknown virtual device")
-    if offline:
+    if offline and mode == "instant":
         queue.disconnect(device)
     queue.refresh()
 
@@ -547,8 +563,10 @@ async def alarm(device: str, deadline: int | None = None):
             if queue.db.execute(
                 f"UPDATE {table} SET deadline=? WHERE id=?", (deadline, device)
             ).rowcount:
-                return
-        raise HTTPException(404, "Unknown device")
+                break
+        else:
+            raise HTTPException(404, "Unknown device")
+    queue.notify_waiting(forecast_only=True)
 
 
 @api.delete("/devices/{device}")
@@ -572,6 +590,7 @@ async def revoke(device: str):
     queue.recheck.discard(device)
     queue.llm_batches.pop(device, None)
     queue.stoppable.pop(device, None)
+    queue.draining.discard(device)
     queue.refresh()
     log.info("Removed worker %s", device)
 
@@ -832,9 +851,7 @@ def group_views(tasks):
     return result
 
 
-def waiting_views(llm, grouped=False):
-    rows = queue.rows("waiting")
-    running = queue.rows("running")
+def waiting_forecast(rows, running, grouped):
     pool = queue.pool()
     forecast = {}
     for row, device, plan, start, finish in placements(
@@ -849,6 +866,10 @@ def waiting_views(llm, grouped=False):
         )
         if grouped and finish is None:
             forecast[row["uid"]]["earliest_finish"] = seconds
+    return forecast
+
+
+def waiting_items(llm, grouped, rows, running, forecast):
     unavailable = dict(device=None, worker_name=None, planned_eta=None, estimated_finish=None)
     if not grouped:
         return [
@@ -883,6 +904,12 @@ def waiting_views(llm, grouped=False):
     return group_views(tasks)
 
 
+def waiting_views(llm, grouped=False):
+    rows = queue.rows("waiting")
+    running = queue.rows("running")
+    return waiting_items(llm, grouped, rows, running, waiting_forecast(rows, running, grouped))
+
+
 @api.get("/task/waiting")
 async def waiting(grouped: bool = False):
     return waiting_views(False, grouped)
@@ -891,6 +918,60 @@ async def waiting(grouped: bool = False):
 @api.get("/task/waiting/llm")
 async def translations(grouped: bool = False):
     return waiting_views(True, grouped)
+
+
+@api.get("/task/waiting/stream")
+async def waiting_stream(llm: bool = False):
+    async def events():
+        revision = None
+        groups = {}
+        timings = {}
+        server = getattr(app.state, "server", None)
+        changed = asyncio.Event()
+        queue.waiting_watchers.add(changed)
+        try:
+            while not server or not server.should_exit:
+                changed.clear()
+                reset = revision is None
+                running = queue.rows("running")
+                upsert, remove = [], []
+                if revision != queue.waiting_revision:
+                    # Keep file metadata separate from the much more frequent ETA updates.
+                    rows = queue.rows("waiting")
+                    items = waiting_items(llm, True, rows, running, {})
+                    current = {item["group_uid"]: item for item in items}
+                    remove = list(groups.keys() - current.keys())
+                    for index, (uid, item) in enumerate(current.items()):
+                        if item != groups.get(uid):
+                            upsert.append((index, item))
+                            timings.pop(uid, None)
+                    groups = current
+                    revision = queue.waiting_revision
+                # The scheduler shares lanes across queues, but only this page's
+                # groups need forecasts. An empty queue needs no scheduling at all.
+                forecast = waiting_forecast(rows, running, True) if groups else {}
+                current_timings = {
+                    uid: [forecast.get(part["uid"]) for part in (item, *item["related"])]
+                    for uid, item in groups.items()
+                }
+                updates = {uid: t for uid, t in current_timings.items() if t != timings.get(uid)}
+                timings = current_timings
+                if reset or upsert or remove or updates:
+                    delta = dict(reset=reset, upsert=upsert, remove=remove, forecasts=updates)
+                    yield f"data: {json.dumps(delta, separators=(',', ':'))}\n\n"
+                while not changed.is_set() and not (server and server.should_exit):
+                    try:
+                        await asyncio.wait_for(changed.wait(), timeout=15)
+                    except asyncio.TimeoutError:
+                        yield ": keep-alive\n\n"
+        finally:
+            queue.waiting_watchers.discard(changed)
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )
 
 
 @api.post("/task/waiting/sort")
@@ -925,6 +1006,7 @@ async def reorder(data: ApiSort):
         else:
             queue.db.execute(f"UPDATE {table} SET sort=? WHERE uid=?", (order, data.uid))
             queue.db.execute(f"UPDATE {table} SET priority=1")
+    queue.notify_waiting()
 
 
 @api.post("/task/waiting/delete")
@@ -937,6 +1019,7 @@ async def remove_waiting(uid: list[int] = Query()):
                 for table in ("waiting_media", "waiting_llm")
             ):
                 raise HTTPException(409, "Task is no longer waiting")
+    queue.notify_waiting()
 
 
 def execution(row):
@@ -1016,18 +1099,21 @@ async def remove_completed(uid: list[int] = Query()):
         queue.db.executemany(
             "DELETE FROM jobs WHERE uid=? AND state='completed'", [(i,) for i in uid]
         )
+    queue.notify_waiting()
 
 
 @api.post("/task/failed/delete")
 async def remove_failed(uid: list[int] = Query()):
     with queue.db:
         queue.db.executemany("DELETE FROM jobs WHERE uid=? AND state='failed'", [(i,) for i in uid])
+    queue.notify_waiting()
 
 
 @api.post("/task/{state}/clear")
 async def clear(state: Literal["completed", "failed"]):
     with queue.db:
         queue.db.execute("DELETE FROM jobs WHERE state=?", (state,))
+    queue.notify_waiting()
 
 
 app.include_router(api)

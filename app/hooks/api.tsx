@@ -1,11 +1,15 @@
-import ky from "ky"
+import ky from "ky";
 
-
+const prefix = "/web";
 export const api = ky.create({
-    prefix: "/web",
+    prefix,
     timeout: 38000,
     retry: 0,
     headers: {
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
     },
 });
+
+export function apiEvents(path: string) {
+    return new EventSource(`${prefix}/${path}`);
+}

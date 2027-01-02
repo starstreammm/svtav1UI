@@ -22,6 +22,13 @@ export function PauseButton({ device, onPauseLLM }: { device: FleetDevice; onPau
             path: `devices/${device.id}/pause?paused=${!device.paused}&mode=${mode}`,
         });
     };
+    if (device.draining) {
+        return (
+            <Typography variant="body2" color="text.secondary">
+                Going offline
+            </Typography>
+        );
+    }
     if (device.paused || closing) {
         const setup = !device.virtual && device.setup_pending;
         const label = closing

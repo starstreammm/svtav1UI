@@ -26,12 +26,28 @@ import type { ApiRunning } from "~/models/running";
 import type { TaskInfo } from "~/models/task";
 import { useNavigate } from "react-router";
 import { ConfirmButton } from "~/components/action_dialog";
-import { CountTitle, formatBytes, PhotoSummary, TaskFields, type TaskField } from "~/components/task_info";
-import { type FleetDevice, deviceName, useFleet, useFleetAction } from "~/hooks/fleet";
+import {
+    CountTitle,
+    formatBytes,
+    PhotoSummary,
+    TaskFields,
+    type TaskField,
+} from "~/components/task_info";
+import {
+    type FleetDevice,
+    deviceName,
+    useFleet,
+    useFleetAction,
+} from "~/hooks/fleet";
 import { duration, eta } from "~/models/duration";
 import { islandGap } from "~/theme";
 
-const labels = { video: "Video", photo: "Photos", whisper: "Whisper", llm: "Translation" };
+const labels = {
+    video: "Video",
+    photo: "Photos",
+    whisper: "Whisper",
+    llm: "Translation",
+};
 const phases = {
     checking: "Checking inputs",
     audio: "Extracting audio",
@@ -50,28 +66,45 @@ function ProgressPanel({ task }: { task: ApiRunning }) {
         ["Elapsed", duration(task.elapsed)],
         ["Remaining", eta(task.eta)],
     ];
-    if (total && (phase === "video" || phase === "audio" || phase === "whisper")) {
-        fields.push(["Media processed", `${duration((total * task.progress) / 100)} / ${duration(total)}`]);
+    if (
+        total &&
+        (phase === "video" || phase === "audio" || phase === "whisper")
+    ) {
+        fields.push([
+            "Media processed",
+            `${duration((total * task.progress) / 100)} / ${duration(total)}`,
+        ]);
     }
     if (phase === "photo") {
-        const completed = Math.round((task.progress * task.inputs.length) / 100);
+        const completed = Math.round(
+            (task.progress * task.inputs.length) / 100,
+        );
         fields.push(["Completed", `${completed} / ${task.inputs.length}`]);
         if (completed < task.inputs.length) {
-            fields.push(["Current photo", task.inputs[completed].split("/").pop()!, "full"]);
+            fields.push([
+                "Current photo",
+                task.inputs[completed].split("/").pop()!,
+                "full",
+            ]);
         }
     }
     if (phase === "video" || phase === "audio") {
         if (metrics.speed) fields.push(["Speed", metrics.speed]);
         if (metrics.bitrate) fields.push(["Bitrate", metrics.bitrate]);
         if (metrics.total_size && /^\d+$/.test(metrics.total_size)) {
-            fields.push(["Output size", formatBytes(Number(metrics.total_size))]);
+            fields.push([
+                "Output size",
+                formatBytes(Number(metrics.total_size)),
+            ]);
         }
         if (phase === "video") {
             if (metrics.frame) fields.push(["Frame", metrics.frame]);
             if (metrics.fps) fields.push(["FPS", metrics.fps]);
             if (metrics.stream_0_0_q) fields.push(["QP", metrics.stream_0_0_q]);
-            if (metrics.dup_frames) fields.push(["Duplicated", metrics.dup_frames]);
-            if (metrics.drop_frames) fields.push(["Dropped", metrics.drop_frames]);
+            if (metrics.dup_frames)
+                fields.push(["Duplicated", metrics.dup_frames]);
+            if (metrics.drop_frames)
+                fields.push(["Dropped", metrics.drop_frames]);
         }
     }
     return (
@@ -88,14 +121,27 @@ function ProgressPanel({ task }: { task: ApiRunning }) {
         >
             <Stack
                 direction="row"
-                sx={{ alignItems: "center", gap: 1, justifyContent: "space-between", flexWrap: "wrap" }}
+                sx={{
+                    alignItems: "center",
+                    gap: 1,
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                }}
             >
-                <Typography variant="body2" className="numeric" sx={{ fontWeight: 650 }}>
+                <Typography
+                    variant="body2"
+                    className="numeric"
+                    sx={{ fontWeight: 650 }}
+                >
                     {task.detail || phases[phase]}
                 </Typography>
                 <Stack direction="row" sx={{ gap: 1, ml: "auto" }}>
                     {task.kind === "llm" && (
-                        <Button size="small" aria-haspopup="dialog" onClick={() => setDialogueOpen(true)}>
+                        <Button
+                            size="small"
+                            aria-haspopup="dialog"
+                            onClick={() => setDialogueOpen(true)}
+                        >
                             Live dialogue
                         </Button>
                     )}
@@ -104,30 +150,52 @@ function ProgressPanel({ task }: { task: ApiRunning }) {
                         color="error"
                         disabled={action.isPending}
                         question="Cancel this task and move it to Failed?"
-                        onConfirm={() => action.mutate({ path: `task/running/cancel?uid=${task.uid}` })}
+                        onConfirm={() =>
+                            action.mutate({
+                                path: `task/running/cancel?uid=${task.uid}`,
+                            })
+                        }
                     >
                         Cancel task
                     </ConfirmButton>
                 </Stack>
             </Stack>
             <TaskFields items={fields} />
-            {dialogueOpen && <LiveDialogue task={task} onClose={() => setDialogueOpen(false)} />}
+            {dialogueOpen && (
+                <LiveDialogue
+                    task={task}
+                    onClose={() => setDialogueOpen(false)}
+                />
+            )}
         </Stack>
     );
 }
 
-function RunningDialog({ task, onClose }: { task: ApiRunning; onClose: () => void }) {
+function RunningDialog({
+    task,
+    onClose,
+}: {
+    task: ApiRunning;
+    onClose: () => void;
+}) {
     const { data, isError } = useQuery({
         queryKey: ["task/running", task.uid],
         queryFn: ({ signal }) =>
-            api.get("task/running", { searchParams: { uid: task.uid }, signal }).json<TaskInfo>(),
+            api
+                .get("task/running", {
+                    searchParams: { uid: task.uid },
+                    signal,
+                })
+                .json<TaskInfo>(),
         retry: false,
         gcTime: 0,
     });
     return (
         <TaskDialog task={task} onClose={onClose}>
             {isError ? (
-                <Alert severity="error">Could not load running task details.</Alert>
+                <Alert severity="error">
+                    Could not load running task details.
+                </Alert>
             ) : data ? (
                 <TaskDetails task={data} />
             ) : (
@@ -156,29 +224,43 @@ function RunningTask({ task }: { task: ApiRunning }) {
                     textAlign: "left",
                     borderRadius: "inherit",
                     "&:hover": { bgcolor: "action.hover" },
-                    "&.Mui-focusVisible": { outline: "2px solid currentColor", outlineOffset: -2 },
+                    "&.Mui-focusVisible": {
+                        outline: "2px solid currentColor",
+                        outlineOffset: -2,
+                    },
                 }}
             >
                 <Box sx={{ minWidth: 0 }}>
                     <Typography noWrap component="div" sx={{ fontWeight: 650 }}>
                         {task.photo_folder ? (
-                            <PhotoSummary folder={task.photo_folder} count={task.inputs.length} />
+                            <PhotoSummary
+                                folder={task.photo_folder}
+                                count={task.inputs.length}
+                            />
                         ) : (
                             <>
                                 {task.inputs[0].split("/").pop()}
                                 {task.inputs.length > 1 && (
-                                    <span className="numeric"> +{task.inputs.length - 1}</span>
+                                    <span className="numeric">
+                                        {" "}
+                                        +{task.inputs.length - 1}
+                                    </span>
                                 )}
                             </>
                         )}
                     </Typography>
                     <Typography variant="body2" color="text.secondary" noWrap>
-                        {task.worker_name} · {task.suspended ? "Paused" : phases[task.phase]}
+                        {task.worker_name} ·{" "}
+                        {task.suspended ? "Paused" : phases[task.phase]}
                     </Typography>
                 </Box>
                 <Typography
                     className="numeric"
-                    sx={{ mr: 5, fontSize: { xs: "1rem", sm: "1.25rem" }, fontWeight: 700 }}
+                    sx={{
+                        mr: 5,
+                        fontSize: { xs: "1rem", sm: "1.25rem" },
+                        fontWeight: 700,
+                    }}
                 >
                     {task.progress.toFixed(1)}%
                 </Typography>
@@ -191,9 +273,18 @@ function RunningTask({ task }: { task: ApiRunning }) {
                 />
                 <Stack
                     direction="row"
-                    sx={{ gridColumn: "1 / -1", gap: 1, alignItems: "center", flexWrap: "wrap" }}
+                    sx={{
+                        gridColumn: "1 / -1",
+                        gap: 1,
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                    }}
                 >
-                    <Chip size="small" variant="outlined" label={labels[task.kind]} />
+                    <Chip
+                        size="small"
+                        variant="outlined"
+                        label={labels[task.kind]}
+                    />
                     <Typography
                         variant="caption"
                         className="numeric"
@@ -211,7 +302,9 @@ function RunningTask({ task }: { task: ApiRunning }) {
                 <IconButton
                     aria-label={toggle}
                     aria-expanded={expanded}
-                    aria-controls={expanded ? `progress-${task.uid}` : undefined}
+                    aria-controls={
+                        expanded ? `progress-${task.uid}` : undefined
+                    }
                     onClick={() => setExpanded(!expanded)}
                     sx={{
                         position: "absolute",
@@ -220,13 +313,19 @@ function RunningTask({ task }: { task: ApiRunning }) {
                         bgcolor: expanded ? "action.selected" : "action.hover",
                     }}
                 >
-                    <ExpandMore sx={{ transform: expanded ? "rotate(180deg)" : undefined }} />
+                    <ExpandMore
+                        sx={{
+                            transform: expanded ? "rotate(180deg)" : undefined,
+                        }}
+                    />
                 </IconButton>
             </Tooltip>
             <Collapse in={expanded} id={`progress-${task.uid}`} unmountOnExit>
                 <ProgressPanel task={task} />
             </Collapse>
-            {details && <RunningDialog task={task} onClose={() => setDetails(false)} />}
+            {details && (
+                <RunningDialog task={task} onClose={() => setDetails(false)} />
+            )}
         </Paper>
     );
 }
@@ -261,14 +360,20 @@ export default function Dashboard() {
         completed: number;
         failed: number;
     }>("dashboard");
-    if (isError) return <Alert severity="error">Could not refresh the dashboard.</Alert>;
+    if (isError)
+        return <Alert severity="error">Could not refresh the dashboard.</Alert>;
     if (!data) return <CircularProgress aria-label="Loading dashboard" />;
     return (
         <Stack sx={{ gap: islandGap }}>
             <Paper className="island" sx={{ p: 3 }}>
                 <Stack
                     direction="row"
-                    sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 2 }}
+                    sx={{
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        flexWrap: "wrap",
+                        gap: 2,
+                    }}
                 >
                     <Typography variant="h5" sx={{ fontWeight: 700 }}>
                         Dashboard
@@ -288,8 +393,16 @@ export default function Dashboard() {
                             gap: { xs: 1.5, md: 3 },
                         }}
                     >
-                        <StatusCount to="/waiting" count={data.waiting_groups} label="waiting" />
-                        <StatusCount to="/llm-waiting" count={data.waiting_llm} label="translate" />
+                        <StatusCount
+                            to="/waiting"
+                            count={data.waiting_groups}
+                            label="waiting"
+                        />
+                        <StatusCount
+                            to="/llm-waiting"
+                            count={data.waiting_llm}
+                            label="translate"
+                        />
                         <StatusCount
                             to="/completed"
                             count={data.completed}
@@ -308,7 +421,10 @@ export default function Dashboard() {
             <Box
                 sx={{
                     display: "grid",
-                    gridTemplateColumns: { xs: "1fr", lg: "minmax(0, 1.8fr) minmax(320px, 1fr)" },
+                    gridTemplateColumns: {
+                        xs: "1fr",
+                        lg: "minmax(0, 1fr) minmax(320px, 433px)",
+                    },
                     alignItems: "start",
                     gap: islandGap,
                 }}
@@ -316,7 +432,10 @@ export default function Dashboard() {
                 <Stack sx={{ minWidth: 0, gap: 1.5 }}>
                     <Paper className="island" sx={{ p: 3 }}>
                         <Typography variant="h6" sx={{ fontWeight: 650 }}>
-                            <CountTitle title="Running tasks" count={data.running.length} />
+                            <CountTitle
+                                title="Running tasks"
+                                count={data.running.length}
+                            />
                         </Typography>
                         {!data.running.length && (
                             <Typography color="text.secondary" sx={{ py: 4 }}>
@@ -330,15 +449,28 @@ export default function Dashboard() {
                         <RunningTask key={task.uid} task={task} />
                     ))}
                 </Stack>
-                <Paper className="island" sx={{ p: 3, minWidth: 0 }}>
+                <Paper
+                    className="island"
+                    sx={{ p: 3, minWidth: 0, maxWidth: 433 }}
+                >
                     <Stack
                         direction="row"
-                        sx={{ alignItems: "center", justifyContent: "space-between", gap: 1 }}
+                        sx={{
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 1,
+                        }}
                     >
                         <Typography variant="h6" sx={{ fontWeight: 650 }}>
-                            <CountTitle title="Devices" count={data.devices.length} />
+                            <CountTitle
+                                title="Devices"
+                                count={data.devices.length}
+                            />
                         </Typography>
-                        <Button variant="contained" onClick={() => navigate("/devices")}>
+                        <Button
+                            variant="contained"
+                            onClick={() => navigate("/devices")}
+                        >
                             Manage devices
                         </Button>
                     </Stack>
@@ -347,7 +479,11 @@ export default function Dashboard() {
                             <Stack key={d.id} sx={{ py: 2, gap: 1.5 }}>
                                 <Stack
                                     direction="row"
-                                    sx={{ alignItems: "center", justifyContent: "space-between", gap: 1 }}
+                                    sx={{
+                                        alignItems: "center",
+                                        justifyContent: "space-between",
+                                        gap: 1,
+                                    }}
                                 >
                                     <Typography noWrap sx={{ fontWeight: 600 }}>
                                         {deviceName(d)}
@@ -355,7 +491,11 @@ export default function Dashboard() {
                                     <PauseButton device={d} />
                                 </Stack>
                                 {d.virtual ? (
-                                    <Typography variant="body2" color="text.secondary" noWrap>
+                                    <Typography
+                                        variant="body2"
+                                        color="text.secondary"
+                                        noWrap
+                                    >
                                         OpenAI API · {d.config.model}
                                     </Typography>
                                 ) : (

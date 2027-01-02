@@ -108,31 +108,48 @@ def predict(model, vectors):
     return model.predict(vectors, thread_count=1)
 
 
-class FFmpegRate:
-    """Smooth the trailing progress rate in active phase seconds."""
+class FFmpegETA:
+    """Predict the finish on the worker's pause-free phase clock."""
 
     def __init__(self):
-        self.samples = deque([(0.0, 0.0)])
-        self.rate = 0.0
+        self.short = deque([(0.0, 0.0)])
+        self.long = deque([(0.0, 0.0)])
+        self.finish = None
+        self.updated_at = 0.0
 
-    def update(self, elapsed, fraction):
-        last_time, last_fraction = self.samples[-1]
-        if elapsed <= last_time or fraction <= last_fraction:
-            return self.rate
-
-        self.samples.append((elapsed, fraction))
-        window = min(13.0, elapsed)
-        start = elapsed - window
-        # Keep the sample immediately before the window for interpolation.
-        while len(self.samples) > 2 and self.samples[1][0] <= start:
-            self.samples.popleft()
-        t0, p0 = self.samples[0]
-        t1, p1 = self.samples[1]
+    @staticmethod
+    def window_rate(samples, elapsed, fraction, window):
+        samples.append((elapsed, fraction))
+        span = min(elapsed, window)
+        start = elapsed - span
+        # Interpolate progress at the boundary between the two oldest samples.
+        while len(samples) > 2 and samples[1][0] <= start:
+            samples.popleft()
+        t0, p0 = samples[0]
+        t1, p1 = samples[1]
         at_start = p0 + (p1 - p0) * ((start - t0) / (t1 - t0))
-        sample = (fraction - at_start) / window
-        alpha = -math.expm1(-(elapsed - last_time) / 33.0)
-        self.rate = self.rate + alpha * (sample - self.rate) if self.rate else sample
-        return self.rate
+        return (fraction - at_start) / span
+
+    def remaining(self, elapsed, fraction, estimate):
+        if fraction >= 1:
+            return 0.0
+        last_time, last_fraction = self.short[-1]
+        # A stall consumes active time in both windows; a pause does not.
+        if elapsed > last_time and fraction >= last_fraction:
+            short = self.window_rate(self.short, elapsed, fraction, 13.0)
+            long = self.window_rate(self.long, elapsed, fraction, 130.0)
+            rate = 0.13 * short + 0.87 * long
+            if rate > 0:
+                predicted = elapsed + (1 - fraction) / rate
+                if self.finish is None:
+                    self.finish = predicted
+                else:
+                    alpha = -math.expm1(-(elapsed - self.updated_at) / 33.0)
+                    self.finish += alpha * (predicted - self.finish)
+                self.updated_at = elapsed
+        if self.finish is None:
+            return (1 - fraction) * estimate
+        return max(0.0, self.finish - elapsed)
 
 
 class Estimator:
@@ -307,12 +324,11 @@ class Estimator:
         key = report.lease, phase
         if phase in ("video", "audio"):
             if key not in self.live:
-                self.live[key] = FFmpegRate()
-            rate = self.live[key].update(report.seconds, fraction)
-        else:
-            last, elapsed, rate = self.live.get(key, (0, 0, 0))
-            if report.seconds > elapsed and fraction > last:
-                sample = (fraction - last) / (report.seconds - elapsed)
-                rate = 0.3 * sample + 0.7 * rate if rate else sample
-                self.live[key] = fraction, report.seconds, rate
-        return tail + (1 - fraction) * (1 / rate if rate else seconds)
+                self.live[key] = FFmpegETA()
+            return tail + self.live[key].remaining(report.seconds, fraction, seconds)
+        last, elapsed, rate = self.live.get(key, (0, 0, 0))
+        if report.seconds > elapsed and fraction > last:
+            sample = (fraction - last) / (report.seconds - elapsed)
+            rate = 0.3 * sample + 0.7 * rate if rate else sample
+            self.live[key] = fraction, report.seconds, rate
+        return (1 - fraction) * (1 / rate if rate else seconds)

@@ -173,7 +173,7 @@ class Fleet:
         serial = str(cert.serial_number)
         db = self.queue.db
         row = db.execute(
-            """SELECT device_auth.*,seen FROM device_auth
+            """SELECT device_auth.*,seen,paused FROM device_auth
                JOIN devices ON id=device WHERE device=?""",
             (device,),
         ).fetchone()
@@ -199,6 +199,10 @@ class Fleet:
                 log.debug("Renewing credentials for worker %s", device)
                 # A stop belongs only to the current connection, never a later run.
                 self.queue.stoppable.pop(device, None)
+                if device in self.queue.draining:
+                    self.queue.draining.remove(device)
+                    if not self.queue.closing and row["paused"] == 2:
+                        self.queue.suspend_jobs(device, True)
                 stop = self.stops.get(device)
                 if stop and not stop.done():
                     stop.set_result(False)

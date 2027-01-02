@@ -106,6 +106,8 @@ def staging(lease, destinations):
 class Queue:
     def __init__(self, *, debug=False):
         self.debug = debug
+        self.waiting_watchers: set[asyncio.Event] = set()
+        self.waiting_revision = 0
         self.stop_after: float | None = None
         self.db = database(debug=debug)
         self.background = {}
@@ -115,6 +117,8 @@ class Queue:
         self.llm_batches = {}
         # Remotely stoppable workers, mapped to their current background flag.
         self.stoppable: dict[str, bool] = {}
+        # A deferred stop belongs to this physical worker connection only.
+        self.draining: set[str] = set()
         self.checks = {}
         self.recheck = set()
         self.cleanup_pending = set()
@@ -155,12 +159,23 @@ class Queue:
         setattr(self, name, value)
         if name == "system":
             set_level(value.log_level)
+            self.notify_waiting()
             log.info("Saved system settings (log level %s)", value.log_level)
         else:
             log.info("Saved %s settings", name)
         if name == "translator":
             self.refresh()
         return value
+
+    def notify_waiting(self, *, forecast_only=False):
+        # Broadcast without queuing heartbeats for slow readers. Each reader compares
+        # its last delivered state with the latest committed queue on the event loop.
+        if not self.waiting_watchers:
+            return
+        if not forecast_only:
+            self.waiting_revision += 1
+        for changed in self.waiting_watchers:
+            changed.set()
 
     def rows(self, state):
         if state == "waiting":
@@ -183,9 +198,11 @@ class Queue:
         # Override dispatch and suspension, not the saved pause modes or alarms.
         with self.db:
             for (device,) in self.db.execute("SELECT id FROM devices WHERE paused=2"):
-                self.suspend_jobs(device, not closing)
+                if device not in self.draining:
+                    self.suspend_jobs(device, not closing)
         # Leave a brief opportunity to cancel even if the whole fleet is idle.
         self.stop_after = monotonic() + 3 if closing else None
+        self.notify_waiting(forecast_only=True)
         log.info("Safe close %s", "requested" if closing else "cancelled")
 
     def devices(self):
@@ -197,14 +214,16 @@ class Queue:
 
         def view(r):
             config = DeviceSettings.model_validate_json(r["config"])
+            draining = r["id"] in self.draining
             return dict(
                 id=r["id"],
                 virtual=False,
                 config=config.model_dump(),
                 **llm_status(config, r, current),
-                paused=self.closing or bool(r["paused"]),
+                draining=draining,
+                paused=self.closing or draining or bool(r["paused"]),
                 setup_pending=r["paused"] == SETUP_PENDING,
-                instant=not self.closing and r["paused"] == 2,
+                instant=not (self.closing or draining) and r["paused"] == 2,
                 local_llm=r["id"] in local_llm,
                 background=self.stoppable.get(r["id"], False),
                 can_stop=r["id"] in self.stoppable,
@@ -225,17 +244,23 @@ class Queue:
         ]
 
     def virtual_devices(self):
-        busy = self.busy_providers() if self.closing else None
-        return [
-            dict(
+        busy = self.busy_providers()
+
+        def view(r):
+            draining = bool(r["offline"]) and r["id"] in busy
+            return dict(
                 id=r["id"],
                 virtual=True,
-                online=not r["offline"] and (busy is None or r["id"] in busy),
+                online=r["id"] in busy or not (self.closing or r["offline"]),
+                draining=draining,
                 offline=bool(r["offline"]),
                 deadline=r["deadline"],
-                paused=self.closing or bool(r["paused"]),
+                paused=self.closing or draining or bool(r["paused"]),
                 config=dict(alias=r["alias"], base_url=r["base_url"], model=r["model"]),
             )
+
+        return [
+            view(r)
             for r in self.db.execute(
                 "SELECT id,alias,base_url,model,paused,offline,deadline FROM virtual_devices"
             )
@@ -318,6 +343,7 @@ class Queue:
                     f"UPDATE {waiting_table(row['type'])} SET eta=?,estimates=? WHERE uid=?",
                     (eta, plans, row["uid"]),
                 )
+        self.notify_waiting()
 
     def submit(self, task, priority=False, update=None, *, retry_uid=None):
         with self.db:
@@ -361,6 +387,7 @@ class Queue:
             "Retried" if retry_uid is not None else "Edited" if update is not None else "Queued"
         )
         log.info("%s %s job %s", action, task["type"], uid)
+        self.notify_waiting()
         return uid
 
     def enqueue_pair(self, task, priority, update):
@@ -501,6 +528,7 @@ class Queue:
                 ),
             )
             self.db.execute(f"DELETE FROM {table} WHERE uid=?", (row["uid"],))
+        self.notify_waiting()
         log.info(
             "Job %s: assigned %s to %s (attempt %s)",
             row["uid"],
@@ -689,6 +717,8 @@ class Queue:
                         "UPDATE jobs SET progress=?,detail=?,phase=?,eta=? WHERE lease=?",
                         (report.progress, report.detail, report.phase, eta, report.lease),
                     )
+                if eta != row["eta"] or report.phase != row["phase"]:
+                    self.notify_waiting(forecast_only=True)
         # Publication can outlive inference. Don't keep an idle model alive for
         # a publishing lease, a cancelled lease or another worker's translations.
         if device in self.llm_batches and not any(
@@ -699,17 +729,18 @@ class Queue:
                 (device,),
             ).fetchone():
                 self.llm_batches.pop(device, None)
+        draining = device in self.draining
         reply = dict(
             cancel=cancel,
             recheck=device in self.recheck,
             job=None,
-            suspend=not self.closing and record["paused"] == 2,
+            suspend=not (self.closing or draining) and record["paused"] == 2,
             keep_llm=device in self.llm_batches,
             load_for_ms=load_for_ms,
         )
         if cancel:
             return reply
-        if self.stopping_workers and not running and device in self.stoppable:
+        if (self.stopping_workers or draining) and not running and device in self.stoppable:
             reply["stop"] = True
             return reply
         known = {report.lease for report in beat.reports}
@@ -727,7 +758,7 @@ class Queue:
             assigned = json.loads(missing["assignment"])["config"]
             cached = self.llm_batches.get(device) == model_key(assigned)
             defer = not cached and llm_status(config, record, time())["llm_load_blocked"]
-        if self.closing or record["paused"] or (missing and beat.inventory) or defer:
+        if self.closing or draining or record["paused"] or (missing and beat.inventory) or defer:
             if missing:
                 self.recover(missing)
             self.llm_batches.pop(device, None)
@@ -771,6 +802,7 @@ class Queue:
                 raise ValueError("Unknown worker")
 
     def disconnect(self, device):
+        self.draining.discard(device)
         self.llm_batches.pop(device, None)
         for row in self.rows("running"):
             if row["device"] == device:
@@ -812,6 +844,7 @@ class Queue:
                 "UPDATE jobs SET progress=?,detail=? WHERE lease=? AND state='running'",
                 (percent, detail, row["lease"]),
             )
+        self.notify_waiting(forecast_only=True)
 
     def fail(self, row, error, retry=True):
         errors = json.dumps(json.loads(row["errors"]) + [str(error)])
@@ -872,6 +905,7 @@ class Queue:
                 self.cleanup_pending.add(path)
 
     def forget(self, row):
+        self.notify_waiting()
         self.metrics.pop(row["lease"], None)
         self.dialogues.pop(row["lease"], None)
         for phase in json.loads(row["estimate"]):
@@ -927,6 +961,7 @@ class Queue:
                                 detail='Checking output' WHERE lease=?""",
                     (lease,),
                 )
+            self.notify_waiting(forecast_only=True)
             info = []
             for index, (temp, dest) in enumerate(zip(staged, destinations), 1):
                 log.debug("Job %s: validating output %d/%d", row["uid"], index, len(staged))
@@ -1064,6 +1099,7 @@ class Queue:
         return [Path(path) for path in ready]
 
     async def maintain(self):
+        availability = None
         while True:
             for path in self.cleanup_pending.copy():
                 self.remove_staged(path)
@@ -1085,6 +1121,12 @@ class Queue:
                     ).rowcount
             if alarms:
                 self.refresh()
+            # Contact timeouts and local model windows can change without a report.
+            if self.waiting_watchers:
+                current = {d["id"]: (d["online"], d["llm_load_blocked"]) for d in self.devices()}
+                if current != availability:
+                    self.notify_waiting(forecast_only=True)
+                availability = current
             for row in self.rows("running"):
                 if row["assignment"] is not None:
                     record = self.db.execute(

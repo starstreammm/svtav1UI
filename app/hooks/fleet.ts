@@ -17,6 +17,7 @@ export interface Device {
     llm_load_blocked: boolean;
     setup_pending: boolean;
     instant: boolean;
+    draining: boolean;
     paused: boolean;
     deadline: number | null;
     background: boolean;
@@ -61,6 +62,7 @@ export interface VirtualDevice {
     id: string;
     virtual: true;
     online: boolean;
+    draining: boolean;
     paused: boolean;
     deadline: number | null;
     offline: boolean;

@@ -67,13 +67,12 @@ Use matching manager and worker releases. The [SQLite initializer](06_manager_qu
 
 ## Native release archives
 
-The [GitHub release workflow](../.github/workflows/publish-release.yml) names the WebUI archive `webui_<version>.tar.gz` and worker and inference archives `<type>_<platform>_<version>.tar.gz`. The version is the full Git tag, including any leading `v` and prerelease suffix. For example, `webui_v5.0.0-rc1.tar.gz` and `worker_linux-amd64_v5.0.0-rc1.tar.gz` belong to the same release.
+The [GitHub release workflow](../.github/workflows/publish-release.yml) publishes worker and inference archives as `<type>_<platform>_<version>.tar.gz`. The version is the full Git tag, including any leading `v` and prerelease suffix, as in `worker_linux-amd64_v5.0.0-rc1.tar.gz`.
 
-There is no manager archive. The WebUI archive contains only the static client. Deploy the manager with the `manager` or `aio` image.
+The `manager` and `aio` images include the WebUI. Neither the manager nor the WebUI is published as a standalone archive.
 
 | Type | Platform | Extract to |
 | --- | --- | --- |
-| `webui` | No platform suffix | `build/client/` when assembling a manager image. The archive contains no API server. |
 | `worker` | `linux-amd64`, `linux-arm64`, `macos-arm64`, `windows-amd64` | A private writable directory. Install the [media tools](../README.md#worker-cli) separately. |
 | `inference-llama` | Same four platforms as the worker | Beside the worker executable. |
 | `inference-mlx` | `macos-arm64` only | Beside the worker executable. Install the Metal shader before starting the worker. |
